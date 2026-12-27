@@ -2,6 +2,7 @@ package me.cortex.voxy.client.mixin.iris;
 
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
 import me.cortex.voxy.client.core.util.IrisUtil;
 import net.caffeinemc.mods.sodium.client.render.chunk.ChunkRenderMatrices;
@@ -28,7 +29,7 @@ public class MixinLevelRenderer {
 
     @Inject(method = "render", at = @At("HEAD"), order = 100)
     private void voxy$injectIrisCompat(GraphicsResourceAllocator resourceAllocator, boolean renderOutline, CameraRenderState cameraState, GpuBufferSlice terrainFog, boolean consistentDepthRequired, CallbackInfo ci) {
-        if (IrisUtil.irisShaderPackEnabled()) {
+        if (GraphicsBackend.isOpenGL() && IrisUtil.irisShaderPackEnabled()) {
             var renderer = IVoxyRenderSystemHolder.getNullableHolder();
             if (renderer != null) {
                 //Fixthe fucking viewport dims, fuck iris

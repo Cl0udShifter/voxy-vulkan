@@ -1,7 +1,11 @@
 package me.cortex.voxy.client;
 
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.gl.Capabilities;
 import me.cortex.voxy.client.core.rendering.util.SharedIndexBuffer;
+import me.cortex.voxy.client.core.vk.VulkanCapabilities;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.commonImpl.VoxyCommon;
 import net.fabricmc.api.ClientModInitializer;
@@ -20,7 +24,25 @@ import java.util.function.Function;
 public class VoxyClient implements ClientModInitializer {
     private static final HashSet<String> FREX = new HashSet<>();
     private static FileLock EXCLUSIVE_LOCK;
-    public static void initVoxyClient() {
+    public static void initVoxyClient(GpuDevice device) {
+        GraphicsBackend backend = GraphicsBackend.detect(device);
+        Logger.info("Detected RenderPearl graphics backend: " + backend);
+
+        if (backend == GraphicsBackend.VULKAN) {
+            VulkanCapabilities caps = VulkanCapabilities.init((VulkanDevice) GraphicsBackend.backend());
+            if (!caps.isSupported()) {
+                Logger.error("[Voxy/Vulkan] Required Vulkan features (drawIndirectCount, VMA, Shaderc) are missing.");
+            } else {
+                Logger.info("[Voxy/Vulkan] Marco 0: Vulkan backend probed successfully; Vulkan renderer disabled until Marco 3.");
+            }
+            return;
+        }
+
+        if (backend != GraphicsBackend.OPENGL) {
+            Logger.error("Unsupported RenderPearl graphics backend: " + backend + ". Voxy has been disabled.");
+            return;
+        }
+
         Capabilities.init();//Ensure clinit is called
 
         if (Capabilities.INSTANCE.hasBrokenDepthSampler) {

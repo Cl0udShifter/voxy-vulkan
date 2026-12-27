@@ -40,7 +40,9 @@
     "sodium.MixinRenderRegionManager",
     "sodium.MixinRenderSectionManager",
     "sodium.MixinSodiumWorldRenderer",
-    "sodium.MixinVisibleChunkCollector"
+    "sodium.MixinVisibleChunkCollector",
+    "vulkan.MixinVulkanFeatureSets",
+    "vulkan.VulkanDeviceAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

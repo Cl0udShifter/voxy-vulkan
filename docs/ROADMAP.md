@@ -1,0 +1,45 @@
+# Voxy Vulkan Backend Roadmap (Minecraft 26.4)
+
+Projeto incremental para construir um backend Vulkan 1.2 nativo para o Voxy no Minecraft 26.4 (RenderPearl + Sodium 0.9.4 + Iris 1.12.4), mantendo o backend OpenGL 26.4 funcionando em paralelo como referencia.
+
+## Regra de execucao
+Nenhum marco avanca antes de ser compilado, instalado na instancia real de testes (OnyxLauncher MC 26.4) e validado em jogo via logs e inspecao visual.
+
+## Marcos
+
+### Marco 0: Setup, Deteccao de Backend e Telemetria Vulkan
+- [x] Criar repositorio `Cl0udShifter/voxy-vulkan` com baseline OpenGL 26.4 (`tag v0.2.21-mc26.4-gl`)
+- [ ] Detectar backend ativo do RenderPearl (`GlDevice` vs `VulkanDevice`)
+- [ ] Adicionar Mixin em `VulkanFeatureSets` para habilitar `drawIndirectCount` (Vulkan 1.2) e features opcionais (`shaderInt64`)
+- [ ] Criar `VulkanCapabilities` para consultar e logar capacidades do device, filas, VMA, subgroups e disponibilidade do `Shaderc`
+- [ ] Proteger mixins GL/Iris/Sodium para que o Minecraft 26.4 inicie e rode em Vulkan (com ou sem Iris) sem crashar
+- **Criterio de aceite:** jogo abre em Vulkan, entra no mundo sem erros e imprime bloco `[Voxy/Vulkan]` com todas as capacidades detectadas em `latest.log`; em OpenGL o comportamento anterior segue identico.
+
+### Marco 1: Fundacao Vulkan e Compilacao SPIR-V
+- [ ] Criar wrappers de baixo nivel sobre `VulkanDevice` / VMA (`VkBuffer`, `VkImage`, `VkImageView`, `VkSampler`, destruicao diferida por timeline semaphore)
+- [ ] Implementar `VkUploadStream` e `VkDownloadStream` (persistent mapped VMA buffers + sincronizacao por submit)
+- [ ] Implementar compilador GLSL -> SPIR-V via `org.lwjgl.util.shaderc.Shaderc` com cache e teste de compilacao dos shaders base
+- **Criterio de aceite:** self-test de alocacao, upload, copy/compute trivial e readback passa no startup em Vulkan com zero erros nas Vulkan Validation Layers.
+
+### Marco 2: Pipeline de Compute (Hi-Z, Traverser e Cleaner)
+- [ ] Portar shaders utilitarios (`memcpy`, `scatter`, `set`, `prefixsum`) para Vulkan GLSL / SPIR-V
+- [ ] Portar `HiZBuffer`, `HierarchicalOcclusionTraverser` e `NodeCleaner` para `VkComputePipeline`
+- [ ] Coletar telemetria de nos visiveis e contagem de draw calls indiretos gerados na GPU
+- **Criterio de aceite:** logs/debug screen mostram arvore de LODs populada e contagem de draws indiretos coerente com o backend OpenGL ao mover a camera.
+
+### Marco 3: Renderizacao Vanilla Vulkan (sem Iris)
+- [ ] Portar `MDICSectionRenderer` usando `vkCmdDrawIndexedIndirectCount`
+- [ ] Portar `BoundRenderer`, `FullscreenBlit`, `SSAO` e `ModelStore` para Vulkan
+- [ ] Integrar hooks do `DefaultChunkRenderer` / `LevelRenderer` com `VulkanGpuTexture` e `VulkanCommandEncoder` (transicoes de layout e barreiras `sync2`)
+- **Criterio de aceite:** mundo LOD renderizado no Vulkan sem shaders, com depth/fog corretos, sem artefatos e zero erros nas Validation Layers.
+
+### Marco 4: Integracao Iris 1.12.4 Vulkan
+- [ ] Mapear `VulkanRenderBackend`, `VulkanSamplerHeap`, `VulkanTextureState`, `VulkanShaderPatcher` e `VulkanPushConstants` do Iris 1.12.4
+- [ ] Implementar `IrisVoxyVulkanPipeline` para compilar e executar `voxy.json`, `voxy_opaque.glsl` e `voxy_translucent.glsl` em SPIR-V
+- [ ] Validar com `ComplementaryReimagined_r5.10.1.zip`
+- **Criterio de aceite:** LODs opacos e translucidos renderizados corretamente com `ComplementaryReimagined_r5.10.1.zip` no Vulkan.
+
+### Marco 5: Polimento e Regressoes
+- [ ] Resize de janela, troca de dimensao, reload de shaders (F3+R / Iris reload)
+- [ ] Paridade visual em chuva, fog, agua/translucencia e sombras
+- [ ] Zero warnings/erros nas Vulkan Validation Layers
