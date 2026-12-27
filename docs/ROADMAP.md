@@ -33,11 +33,11 @@ Nenhum marco avanca antes de ser compilado, instalado na instancia real de teste
 - [x] Integrar hooks do `DefaultChunkRenderer` / `LevelRenderer` (antes de `executeClassicTransparency` / `executeOit`) com `VulkanGpuTexture`, `VulkanCommandEncoder`, ring scratch slices zero-alloc e barreiras `sync2`
 - **Resultado validado (RTX 4070):** paridade visual completa com OpenGL (agua, nuvens, SSAO 24 spp, biomas, fog/fade), 800-1000+ FPS em Vulkan (acima dos 600-800 FPS do OpenGL), zero leaks do Voxy nas Validation Layers.
 
-### Marco 4: Integracao Iris 1.12.4 Vulkan
-- [ ] Mapear `VulkanRenderBackend`, `VulkanSamplerHeap`, `VulkanTextureState`, `VulkanShaderPatcher` e `VulkanPushConstants` do Iris 1.12.4
-- [ ] Implementar `IrisVoxyVulkanPipeline` para compilar e executar `voxy.json`, `voxy_opaque.glsl` e `voxy_translucent.glsl` em SPIR-V
-- [ ] Validar com `ComplementaryReimagined_r5.10.1.zip`
-- **Criterio de aceite:** LODs opacos e translucidos renderizados corretamente com `ComplementaryReimagined_r5.10.1.zip` no Vulkan.
+### Marco 4: Integracao Iris 1.12.4 Vulkan (CONCLUIDO)
+- [x] Mapear `VulkanRenderBackend`, `VulkanSamplerHeap`, `VulkanTextureState`, `VulkanShaderPatcher` e `VulkanPushConstants` do Iris 1.12.4
+- [x] Implementar `VkIrisPipeline` para compilar e executar `voxy.json`, `voxy_opaque.glsl` e `voxy_translucent.glsl` em SPIR-V (MRT dinamico, blend states, TAA, `vxDepthTexOpaque` + `vxDepthTexTrans`, `VkBoundRenderer` + hooks Sodium)
+- [x] Validar com `ComplementaryReimagined_r5.10.1.zip` (comparacao lado a lado OpenGL vs Vulkan com captura de buffers internos e video)
+- **Resultado validado (RTX 4070):** paridade visual completa com OpenGL + `ComplementaryReimagined_r5.10.1.zip`, 0.00% de sobreposicao no stencil/depth_bound, zero erros do Voxy nas Vulkan Validation Layers.
 
 ### Marco 5: Polimento e Regressoes
 - [ ] Resize de janela, troca de dimensao, reload de shaders (F3+R / Iris reload)

@@ -193,6 +193,14 @@ public final class VkHierarchicalTraverser implements AutoCloseable {
         }
     }
 
+    public void clearIrisPipeline() {
+        if (this.irisTaaPipe != null) {
+            this.irisTaaPipe.close();
+            this.irisTaaPipe = null;
+        }
+        this.cachedIrisData = null;
+    }
+
     @Override
     public void close() {
         if (this.closed) return;

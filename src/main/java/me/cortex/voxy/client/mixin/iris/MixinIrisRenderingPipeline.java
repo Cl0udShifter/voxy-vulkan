@@ -72,6 +72,16 @@ public class MixinIrisRenderingPipeline implements IGetVoxyPatchData, IGetIrisVo
         }
     }
 
+    @Inject(method = "destroy", at = @At("HEAD"), remap = false)
+    private void voxy$onDestroyVulkanIrisPipeline(CallbackInfo ci) {
+        if (GraphicsBackend.isVulkan() && this.pipeline != null) {
+            var vkRenderer = IVoxyRenderSystemHolder.getNullableVulkan();
+            if (vkRenderer != null) {
+                vkRenderer.onIrisPipelineDestroyed(this.pipeline);
+            }
+        }
+    }
+
     @Override
     public IrisShaderPatch voxy$getPatchData() {
         return this.patchData;

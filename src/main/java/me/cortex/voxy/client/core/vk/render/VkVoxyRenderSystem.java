@@ -11,7 +11,6 @@ import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.NormalRenderPipeline;
 import me.cortex.voxy.client.core.RenderProperties;
 import me.cortex.voxy.client.core.VoxyRenderSystem;
-import me.cortex.voxy.client.core.diag.VkDiagDumper;
 import me.cortex.voxy.client.core.model.ModelBakerySubsystem;
 import me.cortex.voxy.client.core.rendering.RenderDistanceTracker;
 import me.cortex.voxy.client.core.rendering.building.RenderGenerationService;
@@ -114,7 +113,6 @@ public final class VkVoxyRenderSystem {
     private final VkBoundRenderer boundRenderer;
     private final VkSampler linearSampler;
     private final VkSampler nearestSampler;
-    private final VkDiagDumper diagDumper;
 
     // GPU-driven traversal & MDIC buffers
     private final VkBuffer nodeBuffer;
@@ -223,7 +221,6 @@ public final class VkVoxyRenderSystem {
             this.boundRenderer = new VkBoundRenderer(this.ctx, this.properties);
             this.linearSampler = VkSampler.createLinearClamp(this.ctx);
             this.nearestSampler = VkSampler.createNearestClamp(this.ctx);
-            this.diagDumper = new VkDiagDumper(this.ctx);
 
             String markSrc = VkShaderSource.of("voxy:vk/mdic/mark_visible.comp").build();
             this.markVisiblePipe = VkComputePipeline.builder(this.ctx, "vk/mdic/mark_visible.comp", markSrc)
@@ -495,6 +492,39 @@ public final class VkVoxyRenderSystem {
         Logger.info("[Voxy/Vulkan/Iris] Applied blockState customId mapping (entries=" + (map != null ? map.size() : 0) + ")");
     }
 
+    public void onIrisPipelineDestroyed(@Nullable IrisVoxyRenderPipelineData destroyedData) {
+        if (this.shutDown) {
+            return;
+        }
+        if (destroyedData != null && this.activeIrisData != null && this.activeIrisData != destroyedData) {
+            return;
+        }
+        if (this.irisPipeline != null) {
+            Logger.info("[Voxy/Vulkan/Iris] Releasing VkIrisPipeline on Iris pipeline destroy / shader toggle");
+            this.irisPipeline.close();
+            this.irisPipeline = null;
+        }
+        this.activeIrisData = null;
+        this.irisViewportParams = null;
+        this.hasPreviousDraws = false;
+        this.prevSectionCount = 0;
+        this.irisRenderedFrames = 0;
+        this.boundRenderer.clearIrisPipeline();
+        this.traverser.clearIrisPipeline();
+        clearDepthSampleView();
+        this.modelService.factory.setCustomBlockStateMapping(null);
+    }
+
+    private void clearDepthSampleView() {
+        if (this.cachedDepthSampleView != VK10.VK_NULL_HANDLE) {
+            long old = this.cachedDepthSampleView;
+            VkDevice dev = this.ctx.device();
+            this.cachedDepthSampleView = VK10.VK_NULL_HANDLE;
+            this.ctx.deferDestroy(() -> VK10.vkDestroyImageView(dev, old, null));
+        }
+        this.cachedDepthSampleImage = VK10.VK_NULL_HANDLE;
+    }
+
     public void setupIrisViewport(IrisUtil.CapturedViewportParameters params, @Nullable IrisVoxyRenderPipelineData pipeData) {
         if (this.shutDown || params == null) {
             return;
@@ -541,6 +571,7 @@ public final class VkVoxyRenderSystem {
                 this.irisPipeline = null;
             }
             this.activeIrisData = null;
+            clearDepthSampleView();
             try {
                 applyIrisBlockStateMapping();
                 this.irisPipeline = new VkIrisPipeline(this.ctx, this.properties, pipeData);
@@ -691,13 +722,6 @@ public final class VkVoxyRenderSystem {
         );
         long depthBoundView = this.boundRenderer.depthView();
 
-        boolean diagBurst = this.diagDumper.beginFrame(width, height);
-        if (diagBurst) {
-            this.diagDumper.captureTexture(cmd, "depth_bound", depthBoundView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, this.nearestSampler, true);
-            this.diagDumper.captureTexture(cmd, "iris_depthtex0", depthSampleView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler, true);
-            this.diagDumper.captureTexture(cmd, "colortex0_before", opaqueTargets[0].vkImageView(), VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler, false);
-        }
-
         long lightmapView = ((VulkanGpuTextureView) Minecraft.getInstance().gameRenderer.levelLightmap()).vkImageView();
         float scaleX = pipeData.useViewportDims ? ((float) width / srcWidth) : 1.0f;
         float scaleY = pipeData.useViewportDims ? ((float) height / srcHeight) : 1.0f;
@@ -833,26 +857,12 @@ public final class VkVoxyRenderSystem {
                 this.drawCmdBuffer, this.drawCountBuffer, lightmapView, depthBoundView, this.nearestSampler, width, height
         );
 
-        if (diagBurst) {
-            this.diagDumper.captureTexture(cmd, "colortex0_after_opaque", opaqueTargets[0].vkImageView(), VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler, false);
-            if (opaqueTargets.length > 1) {
-                this.diagDumper.captureTexture(cmd, "colortex6_after_opaque", opaqueTargets[1].vkImageView(), VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler, false);
-            }
-            this.diagDumper.captureTexture(cmd, "vx_depth_opaque", this.irisPipeline.opaqueDepthSampleView(), VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler, true);
-        }
-
         // 4. Translucent Pass into Iris translucentDrawBuffers + depthTrans (depthTrans left in GENERAL)
         this.irisPipeline.runTranslucentPass(
                 cmd, translucentTargets, currentSections, this.sharedIndexBuffer, this.mdicUniformBuffer,
                 this.geometryData.getGeometryBuffer(), vkModelStore, this.positionScratchBuffer,
                 this.drawCmdBuffer, this.drawCountBuffer, lightmapView, depthBoundView, this.nearestSampler, width, height
         );
-
-        if (diagBurst) {
-            this.diagDumper.captureTexture(cmd, "colortex0_after_trans", translucentTargets[0].vkImageView(), VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler, false);
-            this.diagDumper.captureTexture(cmd, "vx_depth_trans", this.irisPipeline.translucentDepthSampleView(), VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler, true);
-            this.diagDumper.captureTelemetryBuffers(cmd, this.drawCountBuffer, this.renderQueue);
-        }
 
         // 5. Optional vanilla depth reprojection (when excludeLodsFromVanillaDepth == false)
         this.irisPipeline.runOptionalVanillaDepthReprojection(
@@ -868,15 +878,6 @@ public final class VkVoxyRenderSystem {
                 KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR
                         | KHRSynchronization2.VK_ACCESS_2_MEMORY_WRITE_BIT_KHR
         );
-
-        if (diagBurst) {
-            this.diagDumper.finishFrameAndFlush(
-                    this.frameId, width, height, camX, camY, camZ,
-                    this.boundRenderer.chunkCount(), this.boundRenderer.copyBoundChunksSnapshot(),
-                    this.topNodeCount, this.prevSectionCount, currentSections,
-                    near, far, this.properties
-            );
-        }
 
         this.renderedFrameCounter++;
         int irisFrame = ++this.irisRenderedFrames;
@@ -927,6 +928,11 @@ public final class VkVoxyRenderSystem {
         if (this.ctx.isInRenderPass()) {
             Logger.warn("[Voxy/Vulkan] Skipping frame: still inside an active VulkanRenderPass");
             return;
+        }
+
+        // If Iris shaders were just turned OFF, release the Iris pipeline cleanly before running vanilla LODs
+        if (this.irisPipeline != null || this.activeIrisData != null) {
+            onIrisPipelineDestroyed(this.activeIrisData);
         }
 
         RenderTarget target = frame.target();
@@ -1039,12 +1045,6 @@ public final class VkVoxyRenderSystem {
                 cmd, this.sharedIndexBuffer, voxyMVP, camX, camY, camZ, width, height, null, null
         );
         long depthBoundView = this.boundRenderer.depthView();
-
-        boolean diagBurst = this.diagDumper.beginFrame(width, height);
-        if (diagBurst) {
-            this.diagDumper.captureTexture(cmd, "depth_bound", depthBoundView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, this.nearestSampler, true);
-            this.diagDumper.captureTexture(cmd, "mc_depthtex", depthSampleView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler, true);
-        }
 
         long lightmapView = ((VulkanGpuTextureView) Minecraft.getInstance().gameRenderer.levelLightmap()).vkImageView();
 
@@ -1454,18 +1454,6 @@ public final class VkVoxyRenderSystem {
                             | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR,
                     KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR,
                     KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR | KHRSynchronization2.VK_ACCESS_2_MEMORY_WRITE_BIT_KHR
-            );
-        }
-
-        if (diagBurst) {
-            this.diagDumper.captureTexture(cmd, "lod_color", this.lodSsaoColor.view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, this.nearestSampler, false);
-            this.diagDumper.captureTexture(cmd, "lod_depth", this.lodDepth.view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, this.nearestSampler, true);
-            this.diagDumper.captureTelemetryBuffers(cmd, this.drawCountBuffer, this.renderQueue);
-            this.diagDumper.finishFrameAndFlush(
-                    this.frameId, width, height, camX, camY, camZ,
-                    this.boundRenderer.chunkCount(), this.boundRenderer.copyBoundChunksSnapshot(),
-                    this.topNodeCount, this.prevSectionCount, currentSections,
-                    near, far, this.properties
             );
         }
 
@@ -2151,7 +2139,6 @@ public final class VkVoxyRenderSystem {
 
         this.markVisiblePipe.close();
         this.sharedIndexBuffer.close();
-        this.diagDumper.close();
         this.linearSampler.close();
         this.nearestSampler.close();
 

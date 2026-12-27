@@ -8,7 +8,6 @@ import com.mojang.renderpearl.api.device.GpuDebugOptions;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanBackend;
 import me.cortex.voxy.client.ClientSessionEvents;
-import me.cortex.voxy.client.core.diag.VoxyDiagnosticCapture;
 import me.cortex.voxy.common.Logger;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
@@ -32,16 +31,6 @@ public class MixinMinecraft {
             );
         }
         return original.call(instance, appName, version, debugOptions);
-    }
-
-    @Inject(method = "renderFrame", at = @At("HEAD"))
-    private void voxy$diagFrameStart(boolean renderLevel, CallbackInfo ci) {
-        VoxyDiagnosticCapture.onFrameStart();
-    }
-
-    @Inject(method = "renderFrame", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GameRenderer;render()V", shift = At.Shift.AFTER))
-    private void voxy$diagFrameEnd(boolean renderLevel, CallbackInfo ci) {
-        VoxyDiagnosticCapture.onFrameEnd((Minecraft) (Object) this);
     }
 
     @Inject(method = "disconnect(Lnet/minecraft/client/gui/screens/Screen;ZZ)V", at = @At("TAIL"))
