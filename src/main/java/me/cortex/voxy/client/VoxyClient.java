@@ -5,6 +5,8 @@ import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.gl.Capabilities;
 import me.cortex.voxy.client.core.rendering.util.SharedIndexBuffer;
+import me.cortex.voxy.client.core.vk.VkContext;
+import me.cortex.voxy.client.core.vk.VkSelfTest;
 import me.cortex.voxy.client.core.vk.VulkanCapabilities;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.commonImpl.VoxyCommon;
@@ -29,11 +31,15 @@ public class VoxyClient implements ClientModInitializer {
         Logger.info("Detected RenderPearl graphics backend: " + backend);
 
         if (backend == GraphicsBackend.VULKAN) {
-            VulkanCapabilities caps = VulkanCapabilities.init((VulkanDevice) GraphicsBackend.backend());
+            VulkanDevice vkDevice = (VulkanDevice) GraphicsBackend.backend();
+            VulkanCapabilities caps = VulkanCapabilities.init(vkDevice);
             if (!caps.isSupported()) {
                 Logger.error("[Voxy/Vulkan] Required Vulkan features (drawIndirectCount, VMA, Shaderc) are missing.");
             } else {
-                Logger.info("[Voxy/Vulkan] Marco 0: Vulkan backend probed successfully; Vulkan renderer disabled until Marco 3.");
+                VkContext ctx = VkContext.init(vkDevice, caps);
+                boolean ok = VkSelfTest.run(ctx);
+                Logger.info("[Voxy/Vulkan] Marco 1 initialized (selfTest=" + (ok ? "PASSED" : "FAILED")
+                        + "); Vulkan LOD renderer disabled until Marco 3.");
             }
             return;
         }

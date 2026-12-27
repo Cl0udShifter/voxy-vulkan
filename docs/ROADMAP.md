@@ -7,13 +7,13 @@ Nenhum marco avanca antes de ser compilado, instalado na instancia real de teste
 
 ## Marcos
 
-### Marco 0: Setup, Deteccao de Backend e Telemetria Vulkan
+### Marco 0: Setup, Deteccao de Backend e Telemetria Vulkan (CONCLUIDO)
 - [x] Criar repositorio `Cl0udShifter/voxy-vulkan` com baseline OpenGL 26.4 (`tag v0.2.21-mc26.4-gl`)
-- [ ] Detectar backend ativo do RenderPearl (`GlDevice` vs `VulkanDevice`)
-- [ ] Adicionar Mixin em `VulkanFeatureSets` para habilitar `drawIndirectCount` (Vulkan 1.2) e features opcionais (`shaderInt64`)
-- [ ] Criar `VulkanCapabilities` para consultar e logar capacidades do device, filas, VMA, subgroups e disponibilidade do `Shaderc`
-- [ ] Proteger mixins GL/Iris/Sodium para que o Minecraft 26.4 inicie e rode em Vulkan (com ou sem Iris) sem crashar
-- **Criterio de aceite:** jogo abre em Vulkan, entra no mundo sem erros e imprime bloco `[Voxy/Vulkan]` com todas as capacidades detectadas em `latest.log`; em OpenGL o comportamento anterior segue identico.
+- [x] Detectar backend ativo do RenderPearl (`GlDevice` vs `VulkanDevice`)
+- [x] Adicionar Mixin em `VulkanFeatureSets` para habilitar `drawIndirectCount` (Vulkan 1.2) e features opcionais (`shaderInt64`)
+- [x] Criar `VulkanCapabilities` para consultar e logar capacidades do device, filas, VMA, subgroups e disponibilidade do `Shaderc`
+- [x] Proteger mixins GL/Iris/Sodium para que o Minecraft 26.4 inicie e rode em Vulkan (com ou sem Iris) sem crashar
+- **Resultado validado (RTX 4070, driver NVIDIA 620.85.02):** `drawIndirectCount=true`, `shaderInt64=true`, `subgroupArithmetic=true (size=32)`, `VMA=true`, `Shaderc=true`, `voxyVulkanReady=true`, zero erros com e sem Iris.
 
 ### Marco 1: Fundacao Vulkan e Compilacao SPIR-V
 - [ ] Criar wrappers de baixo nivel sobre `VulkanDevice` / VMA (`VkBuffer`, `VkImage`, `VkImageView`, `VkSampler`, destruicao diferida por timeline semaphore)
