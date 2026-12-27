@@ -60,6 +60,7 @@ import org.lwjgl.vulkan.VkSubpassDescription;
 import org.lwjgl.vulkan.VkViewport;
 
 import java.nio.LongBuffer;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -316,6 +317,7 @@ public final class VkVoxyRenderSystem {
             this.nodeManager.setTLNAddRemoveCallbacks(this::addTLN, this::remTLN);
 
             world.setDirtyCallback(this.nodeManager::worldEvent);
+            Arrays.stream(world.getMapper().getBiomeEntries()).forEach(this.modelService::addBiome);
             world.getMapper().setBiomeCallback(this.modelService::addBiome);
             this.nodeManager.start();
 

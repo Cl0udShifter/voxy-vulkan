@@ -117,6 +117,17 @@ public final class VkModelStore implements AutoCloseable {
     }
 
     public void queueBiomeTableUpload(MemoryBuffer biomeColourBuffer, MemoryBuffer modelBiomeIndexPairs) {
+        if (this.ctx.uploadStream().hasPending()) {
+            VkCommandBuffer cmd = this.ctx.commandBuffer();
+            this.ctx.uploadStream().commit(cmd, false);
+            VkSync.memoryBarrier(
+                    cmd,
+                    KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+                    KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+                    KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+                    KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+            );
+        }
         biomeColourBuffer.cpyTo(this.ctx.uploadStream().upload(this.modelColourBuffer, 0L, biomeColourBuffer.size));
         long ptr = modelBiomeIndexPairs.address;
         for (long offset = 0; offset < modelBiomeIndexPairs.size; offset += 8) {
