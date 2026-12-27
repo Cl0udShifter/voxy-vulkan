@@ -27,7 +27,7 @@ import java.util.List;
  * 12288x8192 RGBA8 4-mip block face atlas VkImage, and staged sub-image upload queue.
  */
 public final class VkModelStore implements AutoCloseable {
-    private record PendingTexUpload(int modelId, boolean hasMips, byte[] pixels) {
+    private record PendingTexUpload(int modelId, boolean hasMips, MemoryBuffer pixels) {
     }
 
     private final VkContext ctx;
@@ -108,11 +108,7 @@ public final class VkModelStore implements AutoCloseable {
             biomeUpload.cpyTo(this.ctx.uploadStream().upload(this.modelColourBuffer, biomeUploadIndex * 4L, biomeUpload.size));
         }
 
-        int totalBytes = (int) texture.size;
-        byte[] copy = new byte[totalBytes];
-        for (int i = 0; i < totalBytes; i++) {
-            copy[i] = MemoryUtil.memGetByte(texture.address + i);
-        }
+        MemoryBuffer copy = new MemoryBuffer(texture.size).cpyFrom(texture.address);
         this.pendingAtlasUploads.add(new PendingTexUpload(modelId, hasMips, copy));
     }
 
@@ -159,7 +155,7 @@ public final class VkModelStore implements AutoCloseable {
         long totalBytes = 0L;
         int totalRegions = 0;
         for (PendingTexUpload u : this.pendingAtlasUploads) {
-            totalBytes += (u.pixels.length + 15L) & ~15L;
+            totalBytes += (u.pixels.size + 15L) & ~15L;
             totalRegions += u.hasMips ? ModelFactory.LAYERS : 1;
         }
 
@@ -197,10 +193,8 @@ public final class VkModelStore implements AutoCloseable {
                 int rIdx = 0;
                 for (PendingTexUpload u : this.pendingAtlasUploads) {
                     long startOffset = cursor;
-                    for (int i = 0; i < u.pixels.length; i++) {
-                        MemoryUtil.memPutByte(baseAddr + startOffset + i, u.pixels[i]);
-                    }
-                    cursor = (startOffset + u.pixels.length + 15L) & ~15L;
+                    MemoryUtil.memCopy(u.pixels.address, baseAddr + startOffset, u.pixels.size);
+                    cursor = (startOffset + u.pixels.size + 15L) & ~15L;
 
                     int baseX = (u.modelId & 0xFF) * ModelFactory.MODEL_TEXTURE_SIZE * 3;
                     int baseY = ((u.modelId >> 8) & 0xFF) * ModelFactory.MODEL_TEXTURE_SIZE * 2;
@@ -247,6 +241,9 @@ public final class VkModelStore implements AutoCloseable {
             }
         }
 
+        for (PendingTexUpload u : this.pendingAtlasUploads) {
+            u.pixels.free();
+        }
         this.pendingAtlasUploads.clear();
         return cmd;
     }
@@ -255,6 +252,9 @@ public final class VkModelStore implements AutoCloseable {
     public void close() {
         if (this.closed) return;
         this.closed = true;
+        for (PendingTexUpload u : this.pendingAtlasUploads) {
+            u.pixels.free();
+        }
         this.pendingAtlasUploads.clear();
         if (this.texStaging != null) {
             this.texStaging.close();

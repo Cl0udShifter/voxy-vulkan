@@ -138,7 +138,8 @@ public final class VkVoxyRenderSystem {
     private int topNodeCount = 0;
     private final Int2IntOpenHashMap topNode2Idx = new Int2IntOpenHashMap();
     private final int[] idx2TopNode = new int[MAX_TOP_NODES];
-    private boolean topNodesDirty = false;
+    private int dirtyTopNodeMin = Integer.MAX_VALUE;
+    private int dirtyTopNodeMax = -1;
 
     // Offscreen LOD RenderPasses & targets (opaque temporal -> Hi-Z -> raster cull -> temporal -> SSAO -> translucent)
     private final long lodRenderPass;
@@ -429,7 +430,8 @@ public final class VkVoxyRenderSystem {
         }
         this.topNode2Idx.put(nodeId, idx);
         this.idx2TopNode[idx] = nodeId;
-        this.topNodesDirty = true;
+        if (idx < this.dirtyTopNodeMin) this.dirtyTopNodeMin = idx;
+        if (idx > this.dirtyTopNodeMax) this.dirtyTopNodeMax = idx;
     }
 
     private void remTLN(int nodeId) {
@@ -442,8 +444,25 @@ public final class VkVoxyRenderSystem {
             int movedNode = this.idx2TopNode[lastIdx];
             this.idx2TopNode[idx] = movedNode;
             this.topNode2Idx.put(movedNode, idx);
+            if (idx < this.dirtyTopNodeMin) this.dirtyTopNodeMin = idx;
+            if (idx > this.dirtyTopNodeMax) this.dirtyTopNodeMax = idx;
         }
-        this.topNodesDirty = true;
+    }
+
+    private void uploadDirtyTopNodes() {
+        if (this.dirtyTopNodeMin > this.dirtyTopNodeMax) {
+            return;
+        }
+        int min = Math.max(0, this.dirtyTopNodeMin);
+        int max = Math.min(this.topNodeCount - 1, this.dirtyTopNodeMax);
+        this.dirtyTopNodeMin = Integer.MAX_VALUE;
+        this.dirtyTopNodeMax = -1;
+        if (min > max) {
+            return;
+        }
+        int count = max - min + 1;
+        long dst = this.ctx.uploadStream().upload(this.topNodeIds, (long) min * 4L, (long) count * 4L);
+        MemoryUtil.memIntBuffer(dst, count).put(this.idx2TopNode, min, count);
     }
 
     public RenderProperties getProperties() {
@@ -758,14 +777,7 @@ public final class VkVoxyRenderSystem {
 
         int currentSections = 0;
         if (this.topNodeCount > 0) {
-            if (this.topNodesDirty) {
-                long bytes = (long) this.topNodeCount * 4L;
-                long dst = this.ctx.uploadStream().upload(this.topNodeIds, 0L, bytes);
-                for (int i = 0; i < this.topNodeCount; i++) {
-                    MemoryUtil.memPutInt(dst + i * 4L, this.idx2TopNode[i]);
-                }
-                this.topNodesDirty = false;
-            }
+            uploadDirtyTopNodes();
 
             uploadTraversalUniform(voxyMVP, section, innerTrans, width, height);
             uploadQueueMeta();
@@ -1127,14 +1139,7 @@ public final class VkVoxyRenderSystem {
         }
 
         // Upload top-level node IDs if changed
-        if (this.topNodesDirty) {
-            long bytes = (long) this.topNodeCount * 4L;
-            long dst = this.ctx.uploadStream().upload(this.topNodeIds, 0L, bytes);
-            for (int i = 0; i < this.topNodeCount; i++) {
-                MemoryUtil.memPutInt(dst + i * 4L, this.idx2TopNode[i]);
-            }
-            this.topNodesDirty = false;
-        }
+        uploadDirtyTopNodes();
 
         // 3. Upload traversal UBO + queue metadata and run hierarchical occlusion traversal across all 5 LOD levels
         uploadTraversalUniform(voxyMVP, section, innerTrans, width, height);

@@ -49,7 +49,7 @@ public final class VkContext {
 
         this.descriptorAllocator = new VkDescriptorAllocator(this);
         this.shaderCompiler = new VkShaderCompiler(this);
-        this.uploadStream = new VkUploadStream(this, 32L * 1024L * 1024L);
+        this.uploadStream = new VkUploadStream(this, 64L * 1024L * 1024L);
         this.downloadStream = new VkDownloadStream(this, 8L * 1024L * 1024L);
     }
 

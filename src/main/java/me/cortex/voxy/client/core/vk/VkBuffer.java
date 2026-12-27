@@ -10,6 +10,7 @@ import org.lwjgl.vulkan.VkBufferCopy;
 import org.lwjgl.vulkan.VkBufferCreateInfo;
 import org.lwjgl.vulkan.VkCommandBuffer;
 
+import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 
 public final class VkBuffer implements AutoCloseable {
@@ -18,6 +19,7 @@ public final class VkBuffer implements AutoCloseable {
     private final long allocation;
     private final long size;
     private final long mappedAddress;
+    private final boolean hostCoherent;
     private boolean closed;
 
     private VkBuffer(VkContext ctx, long size, int usageFlags, int vmaUsage, int vmaFlags, int requiredMemoryFlags, boolean map) {
@@ -50,6 +52,10 @@ public final class VkBuffer implements AutoCloseable {
 
             this.buffer = pBuf.get(0);
             this.allocation = pAlloc.get(0);
+
+            IntBuffer pMemFlags = stack.mallocInt(1);
+            Vma.vmaGetAllocationMemoryProperties(ctx.vma(), this.allocation, pMemFlags);
+            this.hostCoherent = (pMemFlags.get(0) & VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
 
             if (map) {
                 long ptr = allocInfo.pMappedData();
@@ -122,12 +128,20 @@ public final class VkBuffer implements AutoCloseable {
         return this.mappedAddress;
     }
 
+    public boolean isHostCoherent() {
+        return this.hostCoherent;
+    }
+
     public void flush(long offset, long length) {
-        Vma.vmaFlushAllocation(this.ctx.vma(), this.allocation, offset, length);
+        if (!this.hostCoherent) {
+            Vma.vmaFlushAllocation(this.ctx.vma(), this.allocation, offset, length);
+        }
     }
 
     public void invalidate(long offset, long length) {
-        Vma.vmaInvalidateAllocation(this.ctx.vma(), this.allocation, offset, length);
+        if (!this.hostCoherent) {
+            Vma.vmaInvalidateAllocation(this.ctx.vma(), this.allocation, offset, length);
+        }
     }
 
     public void cmdFill(VkCommandBuffer cmd, long offset, long length, int value) {
