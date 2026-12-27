@@ -105,8 +105,12 @@ public final class VkSync {
                 cmd,
                 KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR | KHRSynchronization2.VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
-                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
-                KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR | KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR
         );
     }
 
