@@ -49,6 +49,7 @@ import java.lang.ref.Cleaner;
 import java.util.Arrays;
 import java.util.List;
 
+import static org.lwjgl.opengl.ARBDirectStateAccess.glBindTextureUnit;
 import static org.lwjgl.opengl.ARBDirectStateAccess.glGetTextureLevelParameteri;
 import static org.lwjgl.opengl.GL11.glGetIntegerv;
 import static org.lwjgl.opengl.GL11C.*;
@@ -289,6 +290,7 @@ public class VoxyRenderSystem {
         glStateManager._disablePolygonOffset();
 
         int oldFB = GL11.glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
+        int oldReadFB = GL11.glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
 
         int[] dims = new int[4];
         glGetIntegerv(GL_VIEWPORT, dims);
@@ -354,27 +356,37 @@ public class VoxyRenderSystem {
 
         GPUTiming.INSTANCE.tick();
 
-        glBindFramebuffer(GlConst.GL_FRAMEBUFFER, oldFB);
+        glBindFramebuffer(GlConst.GL_DRAW_FRAMEBUFFER, oldFB);
+        glBindFramebuffer(GlConst.GL_READ_FRAMEBUFFER, oldReadFB);
         glViewport(dims[0], dims[1], dims[2], dims[3]);
 
         {//Reset state manager stuffs
-            glStateManager._glUseProgram(0);
             glUseProgram(0);
             glStateManager._enableDepthTest();
             glEnable(GL_DEPTH_TEST);
+            glStateManager._depthMask(true);
+            glDepthMask(true);
+            glStateManager._enableCull();
+            glEnable(GL_CULL_FACE);
             glDisable(GL_STENCIL_TEST);
 
-            glStateManager._glBindVertexArray(0);//Clear binding
-            glBindVertexArray(0);
+            glBindVertexArray(0);//Clear binding
 
-            glStateManager._activeTexture(GlConst.GL_TEXTURE1);
-            for (int i = 0; i < 12; i++) {
+            int maxBoundUnit = this.pipeline.getMaxBoundTextureUnit();
+            int stateManagerUnits = IrisUtil.IRIS_INSTALLED ? Math.min(maxBoundUnit, 128) : Math.min(maxBoundUnit, 12);
+            for (int i = 0; i < stateManagerUnits; i++) {
+                glBindTextureUnit(i, 0);
                 glStateManager._activeTexture(GlConst.GL_TEXTURE0+i);
                 glStateManager._bindTexture(0);
                 glBindSampler(i, 0);
             }
+            for (int i = stateManagerUnits; i < maxBoundUnit; i++) {
+                glBindTextureUnit(i, 0);
+                glBindSampler(i, 0);
+            }
+            glStateManager._activeTexture(GlConst.GL_TEXTURE0);
 
-            IrisUtil.clearIrisSamplers();//Thanks iris (sigh)
+            IrisUtil.clearIrisSamplers(Math.max(16, maxBoundUnit));//Thanks iris (sigh)
 
             //TODO: should/needto actually restore all of these, not just clear them
             //Clear all the bindings
@@ -385,10 +397,13 @@ public class VoxyRenderSystem {
             glBlendEquation(GL_FUNC_ADD);
             glStateManager._blendFuncSeparate(0,0, 0, 0);
             glBlendFunc(0, 0);
-            glStateManager._disableBlend(0);
+            for (int i = 0; i < 8; i++) {
+                glStateManager._disableBlend(i);
+            }
             glDisable(GL_BLEND);
-            glStateManager._depthFunc(GL_LESS);
-            glDepthFunc(GL_LESS);
+            int defaultDepthFunc = this.properties.closerEqualDepthCompare();
+            glStateManager._depthFunc(defaultDepthFunc);
+            glDepthFunc(defaultDepthFunc);
 
             //((SodiumShader) Iris.getPipelineManager().getPipelineNullable().getSodiumPrograms().getProgram(DefaultTerrainRenderPasses.CUTOUT).getInterface()).setupState(DefaultTerrainRenderPasses.CUTOUT, fogParameters);
         }

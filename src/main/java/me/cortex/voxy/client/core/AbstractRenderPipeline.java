@@ -280,4 +280,8 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
     //Null means no scaling factor
     public float[] getRenderScalingFactor() {return null;}
 
+    public int getMaxBoundTextureUnit() {
+        return 12;
+    }
+
 }

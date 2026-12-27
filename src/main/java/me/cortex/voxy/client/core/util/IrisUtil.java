@@ -36,7 +36,11 @@ public class IrisUtil {
     }
 
     public static void clearIrisSamplers() {
-        if (IRIS_INSTALLED) clearIrisSamplers0();
+        clearIrisSamplers(16);
+    }
+
+    public static void clearIrisSamplers(int count) {
+        if (IRIS_INSTALLED) clearIrisSamplers0(count);
     }
     public static void reload() {
         if (IRIS_INSTALLED) reload0();
@@ -52,8 +56,9 @@ public class IrisUtil {
         }
     }
 
-    private static void clearIrisSamplers0() {
-        for (int i = 0; i < 16; i++) {
+    private static void clearIrisSamplers0(int count) {
+        int limit = Math.min(count, net.irisshaders.iris.gl.sampler.SamplerLimits.get().getMaxTextureUnits());
+        for (int i = 0; i < limit; i++) {
             IrisRenderSystem.bindSamplerToUnit(i, 0);
         }
     }

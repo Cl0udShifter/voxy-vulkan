@@ -64,6 +64,9 @@ public abstract class MixinDefaultChunkRenderer extends ShaderChunkRenderer {
     @Unique
     private void doRender(ChunkRenderMatrices matrices, TerrainRenderPass renderPass, CameraTransform camera, FogParameters fogParameters) {
         if (renderPass == DefaultTerrainRenderPasses.CUTOUT) {
+            if (IrisUtil.irisShadowActive()) {
+                return;
+            }
             var renderer = IVoxyRenderSystemHolder.getNullable();
             if (renderer != null) {
                 Viewport<?> viewport = null;
