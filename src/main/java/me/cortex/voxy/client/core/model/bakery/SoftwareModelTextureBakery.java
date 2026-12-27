@@ -3,7 +3,12 @@ package me.cortex.voxy.client.core.model.bakery;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.SectionBufferBuilder;
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.model.ModelFactory;
+import me.cortex.voxy.client.core.vk.VkBuffer;
+import me.cortex.voxy.client.core.vk.VkContext;
+import me.cortex.voxy.client.core.vk.VkSync;
 import me.cortex.voxy.common.util.UnsafeUtil;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
@@ -31,7 +36,12 @@ import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.vulkan.KHRSynchronization2;
+import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VkBufferImageCopy;
+import org.lwjgl.vulkan.VkCommandBuffer;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -71,6 +81,52 @@ public class SoftwareModelTextureBakery {
 
         //Just do it ourselves as doing it with b3d has some issues, (doing it ourselves is also just much much much shorter)
         var texture = new int[width * height];
+
+        if (GraphicsBackend.isVulkan()) {
+            VkContext ctx = VkContext.get();
+            VulkanGpuTexture vkTex = (VulkanGpuTexture) tex;
+            long byteSize = (long) width * (long) height * 4L;
+            try (VkBuffer readback = VkBuffer.createHostReadback(ctx, byteSize, 0)) {
+                VkCommandBuffer cmd = ctx.commandBuffer();
+                VkSync.memoryBarrier(
+                        cmd,
+                        KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR,
+                        KHRSynchronization2.VK_ACCESS_2_MEMORY_WRITE_BIT_KHR,
+                        KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+                        KHRSynchronization2.VK_ACCESS_2_TRANSFER_READ_BIT_KHR
+                );
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+                    region.get(0)
+                            .bufferOffset(0L)
+                            .bufferRowLength(width)
+                            .bufferImageHeight(height);
+                    region.get(0).imageSubresource()
+                            .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                            .mipLevel(targetMipLevel)
+                            .baseArrayLayer(0)
+                            .layerCount(1);
+                    region.get(0).imageOffset().set(0, 0, 0);
+                    region.get(0).imageExtent().set(width, height, 1);
+                    VK10.vkCmdCopyImageToBuffer(
+                            cmd,
+                            vkTex.vkImage(),
+                            VK10.VK_IMAGE_LAYOUT_GENERAL,
+                            readback.handle(),
+                            region
+                    );
+                }
+                VkSync.transferWriteToHostRead(cmd);
+                ctx.submitAndWait();
+                readback.invalidate(0L, VK10.VK_WHOLE_SIZE);
+                long addr = readback.mappedAddress();
+                for (int i = 0; i < texture.length; i++) {
+                    texture[i] = MemoryUtil.memGetInt(addr + ((long) i << 2));
+                }
+            }
+            this.rasterizer.setSamplerTexture(texture, width, height);
+            return;
+        }
 
         glFlush();
         glFinish();

@@ -445,6 +445,7 @@ public final class VkVoxyRenderSystem {
                 MemoryUtil.memPutInt(dst + i * 4L, this.idx2TopNode[i]);
             }
             this.topNodesDirty = false;
+            cmd = this.ctx.commandBuffer();
         }
 
         // Compute Voxy projection (extended far plane, Reverse-Z [0,1])
@@ -494,6 +495,7 @@ public final class VkVoxyRenderSystem {
         uploadQueueMeta();
         uploadMdicUniform(voxyMVP, section, innerTrans);
 
+        cmd = this.ctx.commandBuffer();
         this.renderQueue.cmdFill(cmd, 0L, 4L, 0);
         this.ctx.uploadStream().commit(cmd, true);
 
@@ -617,6 +619,7 @@ public final class VkVoxyRenderSystem {
         boolean fogCoversAll = frame.fogParameters().environmentalEnd() < VoxyRenderSystem.getVanillaRenderDistance();
         if (!fogCoversAll) {
             uploadCompositeUniform(voxyMVP, vanillaMVP, frame.fogParameters());
+            cmd = this.ctx.commandBuffer();
             this.ctx.uploadStream().commit(cmd, false);
 
             VkSync.memoryBarrier(
