@@ -9,6 +9,8 @@
 #import <voxy:lod/lighting.glsl>
 #import <voxy:util/depthutils.glsl>
 
+layout(set = 0, binding = 8) uniform sampler2D depthBoundTex;
+
 layout(location = 0) in flat uvec4 interData;
 layout(location = 1) in vec2 uv;
 
@@ -98,6 +100,11 @@ void main() {
         discard;
     }
 
+    // Discard LOD fragments inside loaded vanilla chunk sections (matches OpenGL BoundRenderer)
+    if (DEPTH_SCALAR_COMPARE(gl_FragCoord.z, texelFetch(depthBoundTex, ivec2(gl_FragCoord.xy), 0).r)) {
+        discard;
+    }
+
     #ifndef TRANSLUCENT
     colour.a = 1.0;
     if (useDiscard() && (textureLod(blockModelAtlas, texPos, 0.0).a <= 0.1)) {
@@ -120,3 +127,6 @@ void main() {
     voxy_emitFragment(VoxyFragmentParameters(colour, tile, texPos, face, modelId, getLightmapUv(interData.y), tint, model.customId));
     #endif
 }
+
+// Undefine depth macros before shaderpack fragment code is appended
+#import <voxy:util/depthutils.glsl>

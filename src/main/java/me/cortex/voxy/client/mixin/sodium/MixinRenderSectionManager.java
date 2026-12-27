@@ -42,17 +42,29 @@ public class MixinRenderSectionManager {
 
     @Inject(method = "renderOutOfGraph", at = @At("HEAD"))
     private void voxy$injectReset1(Viewport viewport, FogParameters fogParameters, CallbackInfo ci) {
+        if (IrisUtil.irisShadowActive()) return;
         var vrs = IVoxyRenderSystemHolder.getNullable();
-        if (vrs != null && !IrisUtil.irisShadowActive() && vrs.visbleSectionStream != null) {
+        if (vrs != null && vrs.visbleSectionStream != null) {
             vrs.visbleSectionStream.reset();
+        } else {
+            var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+            if (vk != null) {
+                vk.boundRenderer().reset();
+            }
         }
     }
 
     @Inject(method = "readRenderListFromTree", at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/lists/VisibleChunkCollector;<init>(Lnet/caffeinemc/mods/sodium/client/render/chunk/region/RenderRegionManager;I)V"))
     private void voxy$injectReset2(Viewport viewport, FogParameters fogParameters, CallbackInfo ci) {
+        if (IrisUtil.irisShadowActive()) return;
         var vrs = IVoxyRenderSystemHolder.getNullable();
-        if (vrs != null && !IrisUtil.irisShadowActive() && vrs.visbleSectionStream != null) {
+        if (vrs != null && vrs.visbleSectionStream != null) {
             vrs.visbleSectionStream.reset();
+        } else {
+            var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+            if (vk != null) {
+                vk.boundRenderer().reset();
+            }
         }
     }
 
@@ -94,8 +106,13 @@ public class MixinRenderSectionManager {
     private int voxy$updateOnUpload(RenderSection instance, BuiltSectionInfo info) {
         boolean isInvisible = instance.isInvisible();
         int changes = instance.setInfo(info);
-        VoxyRenderSystem vrs = null;
-        if (isInvisible == instance.isInvisible() || changes == 0 || (vrs = IVoxyRenderSystemHolder.getNullable()) == null) {
+        if (isInvisible == instance.isInvisible() || changes == 0) {
+            return changes;
+        }
+        var engine = IVoxyRenderSystemHolder.getNullable() != null
+                ? IVoxyRenderSystemHolder.getNullable().getEngine()
+                : (IVoxyRenderSystemHolder.getNullableVulkan() != null ? IVoxyRenderSystemHolder.getNullableVulkan().getEngine() : null);
+        if (engine == null) {
             return changes;
         }
         int x = instance.getChunkX(), y = instance.getChunkY(), z = instance.getChunkZ();
@@ -125,7 +142,7 @@ public class MixinRenderSectionManager {
 
                     //Note: we dont do this check and just blindly ingest, it shouldbe ok :tm:
                     //if (blp != null || slp != null)
-                    VoxelIngestService.rawIngest(vrs.getEngine(), section, x, y, z, blp == null ? null : blp.copy(), slp == null ? null : slp.copy());
+                    VoxelIngestService.rawIngest(engine, section, x, y, z, blp == null ? null : blp.copy(), slp == null ? null : slp.copy());
                 }
             }
         }

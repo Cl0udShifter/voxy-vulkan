@@ -392,6 +392,10 @@ public final class VkIrisPipeline implements AutoCloseable {
         return this.data;
     }
 
+    public @Nullable VkBuffer shaderUniformBuffer() {
+        return this.shaderUniformBuffer;
+    }
+
     public long opaqueDepthSampleView() {
         return this.depthOpaqueSampleView != VK10.VK_NULL_HANDLE ? this.depthOpaqueSampleView : getFallbackDepthView();
     }
@@ -463,6 +467,7 @@ public final class VkIrisPipeline implements AutoCloseable {
             VkCommandBuffer cmd,
             VulkanGpuTextureView[] opaqueTargets,
             long vanillaDepthSampleView,
+            long depthBoundView,
             VkSampler nearestSampler,
             float scaleX,
             float scaleY,
@@ -527,7 +532,8 @@ public final class VkIrisPipeline implements AutoCloseable {
                 sharedIndexBuffer.bind(cmd);
                 bindTerrainPipeline(
                         this.opaquePipe, cmd, false,
-                        mdicUniformBuffer, geometryBuffer, vkModelStore, positionScratchBuffer, lightmapView
+                        mdicUniformBuffer, geometryBuffer, vkModelStore, positionScratchBuffer,
+                        lightmapView, depthBoundView, nearestSampler
                 );
                 int maxOpaque = Math.min((int) (prevSectionCount * 4.4f + 128), VkMdicCompute.OPAQUE_DRAW_COUNT);
                 VK12.vkCmdDrawIndexedIndirectCount(
@@ -640,6 +646,8 @@ public final class VkIrisPipeline implements AutoCloseable {
             VkBuffer drawCmdBuffer,
             VkBuffer drawCountBuffer,
             long lightmapView,
+            long depthBoundView,
+            VkSampler nearestSampler,
             int width,
             int height
     ) {
@@ -659,7 +667,8 @@ public final class VkIrisPipeline implements AutoCloseable {
                 sharedIndexBuffer.bind(cmd);
                 bindTerrainPipeline(
                         this.opaquePipe, cmd, false,
-                        mdicUniformBuffer, geometryBuffer, vkModelStore, positionScratchBuffer, lightmapView
+                        mdicUniformBuffer, geometryBuffer, vkModelStore, positionScratchBuffer,
+                        lightmapView, depthBoundView, nearestSampler
                 );
                 int maxTemporal = Math.min((int) (currentSections * 4.4f + 128), VkMdicCompute.TEMPORAL_DRAW_COUNT);
                 VK12.vkCmdDrawIndexedIndirectCount(
@@ -760,6 +769,8 @@ public final class VkIrisPipeline implements AutoCloseable {
             VkBuffer drawCmdBuffer,
             VkBuffer drawCountBuffer,
             long lightmapView,
+            long depthBoundView,
+            VkSampler nearestSampler,
             int width,
             int height
     ) {
@@ -792,7 +803,8 @@ public final class VkIrisPipeline implements AutoCloseable {
                 sharedIndexBuffer.bind(cmd);
                 bindTerrainPipeline(
                         this.translucentPipe, cmd, true,
-                        mdicUniformBuffer, geometryBuffer, vkModelStore, positionScratchBuffer, lightmapView
+                        mdicUniformBuffer, geometryBuffer, vkModelStore, positionScratchBuffer,
+                        lightmapView, depthBoundView, nearestSampler
                 );
                 int maxTranslucent = Math.min(currentSections, VkMdicCompute.TRANSLUCENT_DRAW_COUNT);
                 VK12.vkCmdDrawIndexedIndirectCount(
@@ -878,7 +890,9 @@ public final class VkIrisPipeline implements AutoCloseable {
             VkBuffer geometryBuffer,
             VkModelStore vkModelStore,
             VkBuffer positionScratchBuffer,
-            long lightmapView
+            long lightmapView,
+            long depthBoundView,
+            VkSampler nearestSampler
     ) {
         VkGraphicsPipeline.Binder b = pipe.beginBind(cmd)
                 .uniformBuffer(0, mdicUniformBuffer)
@@ -886,7 +900,8 @@ public final class VkIrisPipeline implements AutoCloseable {
                 .storageBuffer(2, vkModelStore.modelBuffer())
                 .storageBuffer(3, vkModelStore.modelColourBuffer())
                 .storageBuffer(4, positionScratchBuffer)
-                .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler());
+                .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
+                .combinedImageSampler(8, depthBoundView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nearestSampler);
 
         if (this.shaderUniformBuffer != null) {
             b.uniformBuffer(UNIFORM_BINDING_POINT, this.shaderUniformBuffer);
@@ -1197,6 +1212,7 @@ public final class VkIrisPipeline implements AutoCloseable {
                 .storageBuffer(3, VK10.VK_SHADER_STAGE_VERTEX_BIT)
                 .storageBuffer(4, VK10.VK_SHADER_STAGE_VERTEX_BIT)
                 .combinedImageSampler(6, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .combinedImageSampler(8, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .cullMode(VK10.VK_CULL_MODE_NONE)
                 .frontFace(VK10.VK_FRONT_FACE_CLOCKWISE)
                 .depth(true, true, depthCompare)

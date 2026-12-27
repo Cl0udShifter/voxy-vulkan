@@ -110,6 +110,7 @@ public final class VkVoxyRenderSystem {
     private final VkMdicCompute mdicCompute;
     private final VkComputePipeline markVisiblePipe;
     private final VkSharedIndexBuffer sharedIndexBuffer;
+    private final VkBoundRenderer boundRenderer;
     private final VkSampler linearSampler;
     private final VkSampler nearestSampler;
 
@@ -217,6 +218,7 @@ public final class VkVoxyRenderSystem {
             this.nodeCleaner = new VkNodeCleaner(this.ctx);
             this.mdicCompute = new VkMdicCompute(this.ctx, this.bufferOps);
             this.sharedIndexBuffer = new VkSharedIndexBuffer(this.ctx);
+            this.boundRenderer = new VkBoundRenderer(this.ctx, this.properties);
             this.linearSampler = VkSampler.createLinearClamp(this.ctx);
             this.nearestSampler = VkSampler.createNearestClamp(this.ctx);
 
@@ -327,6 +329,7 @@ public final class VkVoxyRenderSystem {
                     .storageBuffer(4, VK10.VK_SHADER_STAGE_VERTEX_BIT)
                     .combinedImageSampler(5, VK10.VK_SHADER_STAGE_VERTEX_BIT)
                     .combinedImageSampler(6, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .combinedImageSampler(8, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
                     .cullMode(VK10.VK_CULL_MODE_NONE)
                     .frontFace(VK10.VK_FRONT_FACE_CLOCKWISE)
                     .depth(true, true, depthCompare)
@@ -363,6 +366,7 @@ public final class VkVoxyRenderSystem {
                     .storageBuffer(4, VK10.VK_SHADER_STAGE_VERTEX_BIT)
                     .combinedImageSampler(5, VK10.VK_SHADER_STAGE_VERTEX_BIT)
                     .combinedImageSampler(6, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .combinedImageSampler(8, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
                     .cullMode(VK10.VK_CULL_MODE_NONE)
                     .frontFace(VK10.VK_FRONT_FACE_CLOCKWISE)
                     .depth(true, true, depthCompare)
@@ -446,6 +450,14 @@ public final class VkVoxyRenderSystem {
         return this.properties;
     }
 
+    public VkBoundRenderer boundRenderer() {
+        return this.boundRenderer;
+    }
+
+    public WorldEngine getEngine() {
+        return this.worldIn;
+    }
+
     public Matrix4f getIrisProjection() {
         return this.irisProjection;
     }
@@ -475,7 +487,9 @@ public final class VkVoxyRenderSystem {
     }
 
     private void applyIrisBlockStateMapping() {
-        this.modelService.factory.setCustomBlockStateMapping(WorldRenderingSettings.INSTANCE.getBlockStateIds());
+        var map = WorldRenderingSettings.INSTANCE.getBlockStateIds();
+        this.modelService.factory.setCustomBlockStateMapping(map);
+        Logger.info("[Voxy/Vulkan/Iris] Applied blockState customId mapping (entries=" + (map != null ? map.size() : 0) + ")");
     }
 
     public void setupIrisViewport(IrisUtil.CapturedViewportParameters params, @Nullable IrisVoxyRenderPipelineData pipeData) {
@@ -653,13 +667,20 @@ public final class VkVoxyRenderSystem {
                 KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
         );
 
+        // Render vanilla chunk-volume depth bounds (with TAA) before Pass 1 so LOD fragments inside loaded chunks are discarded
+        cmd = this.boundRenderer.render(
+                cmd, this.sharedIndexBuffer, voxyMVP, camX, camY, camZ, width, height,
+                pipeData, this.irisPipeline.shaderUniformBuffer()
+        );
+        long depthBoundView = this.boundRenderer.depthView();
+
         long lightmapView = ((VulkanGpuTextureView) Minecraft.getInstance().gameRenderer.levelLightmap()).vkImageView();
         float scaleX = pipeData.useViewportDims ? ((float) width / srcWidth) : 1.0f;
         float scaleY = pipeData.useViewportDims ? ((float) height / srcHeight) : 1.0f;
 
         // 1. Opaque Pass 1: mask vanilla depth/stencil + draw previous-frame opaque LODs directly into Iris MRT
         this.irisPipeline.beginOpaquePass1(
-                cmd, opaqueTargets, depthSampleView, this.nearestSampler, scaleX, scaleY,
+                cmd, opaqueTargets, depthSampleView, depthBoundView, this.nearestSampler, scaleX, scaleY,
                 this.hasPreviousDraws, this.prevSectionCount,
                 this.sharedIndexBuffer, this.mdicUniformBuffer, this.geometryData.getGeometryBuffer(),
                 vkModelStore, this.positionScratchBuffer, this.drawCmdBuffer, this.drawCountBuffer,
@@ -768,14 +789,14 @@ public final class VkVoxyRenderSystem {
         this.irisPipeline.runOpaquePass2AndCopyDepth(
                 cmd, currentSections, this.sharedIndexBuffer, this.mdicUniformBuffer,
                 this.geometryData.getGeometryBuffer(), vkModelStore, this.positionScratchBuffer,
-                this.drawCmdBuffer, this.drawCountBuffer, lightmapView, width, height
+                this.drawCmdBuffer, this.drawCountBuffer, lightmapView, depthBoundView, this.nearestSampler, width, height
         );
 
         // 4. Translucent Pass into Iris translucentDrawBuffers + depthTrans (depthTrans left in GENERAL)
         this.irisPipeline.runTranslucentPass(
                 cmd, translucentTargets, currentSections, this.sharedIndexBuffer, this.mdicUniformBuffer,
                 this.geometryData.getGeometryBuffer(), vkModelStore, this.positionScratchBuffer,
-                this.drawCmdBuffer, this.drawCountBuffer, lightmapView, width, height
+                this.drawCmdBuffer, this.drawCountBuffer, lightmapView, depthBoundView, this.nearestSampler, width, height
         );
 
         // 5. Optional vanilla depth reprojection (when excludeLodsFromVanillaDepth == false)
@@ -937,6 +958,12 @@ public final class VkVoxyRenderSystem {
                 KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
         );
 
+        // Render vanilla chunk-volume depth bounds before Pass 1 so LOD fragments inside loaded chunks are discarded
+        cmd = this.boundRenderer.render(
+                cmd, this.sharedIndexBuffer, voxyMVP, camX, camY, camZ, width, height, null, null
+        );
+        long depthBoundView = this.boundRenderer.depthView();
+
         long lightmapView = ((VulkanGpuTextureView) Minecraft.getInstance().gameRenderer.levelLightmap()).vkImageView();
 
         // 1. Pass 1: Clear lodColor/lodDepth, mask vanilla terrain depth -> NEAR, and draw previous-frame visible opaque LODs
@@ -972,6 +999,7 @@ public final class VkVoxyRenderSystem {
                         .storageBuffer(4, this.positionScratchBuffer)
                         .combinedImageSampler(5, lightmapView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.linearSampler)
                         .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
+                        .combinedImageSampler(8, depthBoundView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, this.nearestSampler)
                         .bind();
                 int maxOpaque = Math.min((int) (this.prevSectionCount * 4.4f + 128), VkMdicCompute.OPAQUE_DRAW_COUNT);
                 VK12.vkCmdDrawIndexedIndirectCount(
@@ -1141,6 +1169,7 @@ public final class VkVoxyRenderSystem {
                         .storageBuffer(4, this.positionScratchBuffer)
                         .combinedImageSampler(5, lightmapView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.linearSampler)
                         .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
+                        .combinedImageSampler(8, depthBoundView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, this.nearestSampler)
                         .bind();
                 int maxTemporal = Math.min((int) (currentSections * 4.4f + 128), VkMdicCompute.TEMPORAL_DRAW_COUNT);
                 VK12.vkCmdDrawIndexedIndirectCount(
@@ -1233,6 +1262,7 @@ public final class VkVoxyRenderSystem {
                         .storageBuffer(4, this.positionScratchBuffer)
                         .combinedImageSampler(5, lightmapView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.linearSampler)
                         .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
+                        .combinedImageSampler(8, depthBoundView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, this.nearestSampler)
                         .bind();
                 int maxTranslucent = Math.min(currentSections, VkMdicCompute.TRANSLUCENT_DRAW_COUNT);
                 VK12.vkCmdDrawIndexedIndirectCount(
@@ -1962,6 +1992,7 @@ public final class VkVoxyRenderSystem {
             this.irisPipeline = null;
             this.activeIrisData = null;
         }
+        this.boundRenderer.close();
 
         destroyCompositePipelineAndPass();
         destroyLodTargets();

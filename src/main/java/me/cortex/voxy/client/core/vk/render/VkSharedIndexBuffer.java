@@ -17,6 +17,8 @@ public final class VkSharedIndexBuffer implements AutoCloseable {
     public static final long BYTE_SIZE = QUAD_COUNT * 6L * 2L;
     public static final int CUBE_INDEX_COUNT = 36;
     public static final long CUBE_BYTE_SIZE = CUBE_INDEX_COUNT * 2L;
+    public static final int BOUND_CUBES_BATCH = 32;
+    public static final long BOUND_CUBES_BYTE_SIZE = (long) BOUND_CUBES_BATCH * CUBE_INDEX_COUNT * 2L;
 
     private static final short[] CUBE_INDICES = {
             // bottom (-Y)
@@ -35,11 +37,13 @@ public final class VkSharedIndexBuffer implements AutoCloseable {
 
     private final VkBuffer indexBuffer;
     private final VkBuffer cubeIndexBuffer;
+    private final VkBuffer boundCubesIndexBuffer;
     private boolean closed;
 
     public VkSharedIndexBuffer(VkContext ctx) {
         this.indexBuffer = VkBuffer.createDeviceLocal(ctx, BYTE_SIZE, VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         this.cubeIndexBuffer = VkBuffer.createDeviceLocal(ctx, CUBE_BYTE_SIZE, VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        this.boundCubesIndexBuffer = VkBuffer.createDeviceLocal(ctx, BOUND_CUBES_BYTE_SIZE, VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
 
         long ptr = ctx.uploadStream().upload(this.indexBuffer, 0L, BYTE_SIZE);
         for (int i = 0; i < QUAD_COUNT * 4; i += 4) {
@@ -55,6 +59,15 @@ public final class VkSharedIndexBuffer implements AutoCloseable {
         long cptr = ctx.uploadStream().upload(this.cubeIndexBuffer, 0L, CUBE_BYTE_SIZE);
         for (int i = 0; i < CUBE_INDICES.length; i++) {
             MemoryUtil.memPutShort(cptr + (i * 2L), CUBE_INDICES[i]);
+        }
+
+        long bptr = ctx.uploadStream().upload(this.boundCubesIndexBuffer, 0L, BOUND_CUBES_BYTE_SIZE);
+        for (int c = 0; c < BOUND_CUBES_BATCH; c++) {
+            int base = c * 8;
+            for (int i = 0; i < CUBE_INDICES.length; i++) {
+                MemoryUtil.memPutShort(bptr, (short) (CUBE_INDICES[i] + base));
+                bptr += 2L;
+            }
         }
 
         VkCommandBuffer cmd = ctx.commandBuffer();
@@ -80,10 +93,15 @@ public final class VkSharedIndexBuffer implements AutoCloseable {
         VK10.vkCmdBindIndexBuffer(cmd, this.cubeIndexBuffer.handle(), 0L, VK10.VK_INDEX_TYPE_UINT16);
     }
 
+    public void bindBoundCubes(VkCommandBuffer cmd) {
+        VK10.vkCmdBindIndexBuffer(cmd, this.boundCubesIndexBuffer.handle(), 0L, VK10.VK_INDEX_TYPE_UINT16);
+    }
+
     @Override
     public void close() {
         if (this.closed) return;
         this.closed = true;
+        this.boundCubesIndexBuffer.close();
         this.cubeIndexBuffer.close();
         this.indexBuffer.close();
     }
