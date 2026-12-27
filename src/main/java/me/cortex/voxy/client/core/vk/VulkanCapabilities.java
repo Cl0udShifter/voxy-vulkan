@@ -1,7 +1,7 @@
 package me.cortex.voxy.client.core.vk;
 
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
-import me.cortex.voxy.client.mixin.vulkan.VulkanDeviceAccessor;
+import me.cortex.voxy.client.mixin.minecraft.vulkan.VulkanDeviceAccessor;
 import me.cortex.voxy.common.Logger;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.system.MemoryStack;

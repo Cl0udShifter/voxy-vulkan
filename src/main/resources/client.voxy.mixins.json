@@ -31,6 +31,8 @@
     "minecraft.util.MixinClientCommonPacketListenerImpl",
     "minecraft.util.MixinGlDebug",
     "minecraft.util.MixinGPUSelect",
+    "minecraft.vulkan.MixinVulkanFeatureSets",
+    "minecraft.vulkan.VulkanDeviceAccessor",
     "nvidium.MixinRenderPipeline",
     "sodium.AccessorChunkTracker",
     "sodium.AccessorSodiumWorldRenderer",
@@ -40,9 +42,7 @@
     "sodium.MixinRenderRegionManager",
     "sodium.MixinRenderSectionManager",
     "sodium.MixinSodiumWorldRenderer",
-    "sodium.MixinVisibleChunkCollector",
-    "vulkan.MixinVulkanFeatureSets",
-    "vulkan.VulkanDeviceAccessor"
+    "sodium.MixinVisibleChunkCollector"
   ],
   "injectors": {
     "defaultRequire": 1
