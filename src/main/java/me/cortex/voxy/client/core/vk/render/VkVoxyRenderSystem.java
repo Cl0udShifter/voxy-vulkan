@@ -310,7 +310,7 @@ public final class VkVoxyRenderSystem {
                     .combinedImageSampler(6, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
                     .cullMode(VK10.VK_CULL_MODE_NONE)
                     .frontFace(VK10.VK_FRONT_FACE_CLOCKWISE)
-                    .depth(true, false, depthCompare)
+                    .depth(true, true, depthCompare)
                     .blend(true)
                     .build();
 
