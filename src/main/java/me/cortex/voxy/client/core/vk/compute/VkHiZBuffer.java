@@ -78,10 +78,18 @@ public final class VkHiZBuffer implements AutoCloseable {
     }
 
     /**
-     * Builds the entire Hi-Z mip chain from srcDepthView (which must already be in SHADER_READ_ONLY_OPTIMAL).
+     * Builds the entire Hi-Z mip chain from srcDepthView (in SHADER_READ_ONLY_OPTIMAL).
      * Leaves all mip levels of this Hi-Z image in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
      */
     public void buildFromDepthView(VkCommandBuffer cmd, long srcDepthView, int srcWidth, int srcHeight) {
+        buildFromDepthView(cmd, srcDepthView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, srcWidth, srcHeight);
+    }
+
+    /**
+     * Builds the entire Hi-Z mip chain from srcDepthView in the given layout (e.g. GENERAL or SHADER_READ_ONLY_OPTIMAL).
+     * Leaves all mip levels of this Hi-Z image in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
+     */
+    public void buildFromDepthView(VkCommandBuffer cmd, long srcDepthView, int srcLayout, int srcWidth, int srcHeight) {
         ensureAllocated(srcWidth, srcHeight);
 
         // Transition all mips -> GENERAL for compute writes (discarding previous frame contents)
@@ -105,6 +113,7 @@ public final class VkHiZBuffer implements AutoCloseable {
             int prevW = srcWidth;
             int prevH = srcHeight;
             long prevView = srcDepthView;
+            int prevLayout = srcLayout;
             int dstW = this.width;
             int dstH = this.height;
 
@@ -116,7 +125,7 @@ public final class VkHiZBuffer implements AutoCloseable {
                 pc.putInt(16, 0);
 
                 this.reducePipe.beginDispatch(cmd)
-                        .combinedImageSampler(0, prevView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, this.sampler)
+                        .combinedImageSampler(0, prevView, prevLayout, this.sampler)
                         .storageImage(1, this.mipViews[lvl], VK10.VK_IMAGE_LAYOUT_GENERAL)
                         .pushConstants(pc)
                         .dispatch((dstW + 15) / 16, (dstH + 15) / 16, 1);
@@ -139,6 +148,7 @@ public final class VkHiZBuffer implements AutoCloseable {
                 prevW = dstW;
                 prevH = dstH;
                 prevView = this.mipViews[lvl];
+                prevLayout = VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 dstW = Math.max(1, dstW >> 1);
                 dstH = Math.max(1, dstH >> 1);
             }

@@ -40,9 +40,12 @@ public class VoxyClient implements ClientModInitializer {
                 VkContext ctx = VkContext.init(vkDevice, caps);
                 boolean ok1 = VkSelfTest.run(ctx);
                 boolean ok2 = ok1 && VkComputeSelfTest.run(ctx);
-                Logger.info("[Voxy/Vulkan] Marco 2 initialized (foundation=" + (ok1 ? "PASSED" : "FAILED")
-                        + ", computeSuite=" + (ok2 ? "PASSED" : "FAILED")
-                        + "); Vulkan LOD renderer disabled until Marco 3.");
+                if (ok2) {
+                    VoxyCommon.setInstanceFactory(VoxyClientInstance::new);
+                    Logger.info("[Voxy/Vulkan] Marco 3 active: Vulkan LOD renderer enabled (foundation=PASSED, computeSuite=PASSED).");
+                } else {
+                    Logger.error("[Voxy/Vulkan] Startup GPU self-tests failed (foundation=" + ok1 + ", computeSuite=" + ok2 + "); Voxy disabled.");
+                }
             }
             return;
         }

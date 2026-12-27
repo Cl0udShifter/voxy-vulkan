@@ -19,7 +19,8 @@ public class MixinFogRenderer {
         if (!VoxyConfig.CONFIG.isRenderingEnabled()) return;
 
         var vrs = IVoxyRenderSystemHolder.getNullable();
-        if (vrs == null) return;
+        var vkVrs = IVoxyRenderSystemHolder.getNullableVulkan();
+        if (vrs == null && vkVrs == null) return;
         var data = cir.getReturnValue();
         boolean fogIsDamnClose = data.environmentalEnd<10;
         var mode = VoxyConfig.CONFIG.getFogMode();

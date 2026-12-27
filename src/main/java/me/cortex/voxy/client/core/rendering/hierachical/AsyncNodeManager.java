@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.ints.IntConsumer;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import me.cortex.voxy.client.TimingStatistics;
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.gl.GlBuffer;
 import me.cortex.voxy.client.core.gl.shader.Shader;
 import me.cortex.voxy.client.core.gl.shader.ShaderType;
@@ -16,6 +17,14 @@ import me.cortex.voxy.client.core.rendering.section.geometry.BasicAsyncGeometryM
 import me.cortex.voxy.client.core.rendering.section.geometry.BasicSectionGeometryData;
 import me.cortex.voxy.client.core.rendering.section.geometry.IGeometryData;
 import me.cortex.voxy.client.core.rendering.util.UploadStream;
+import me.cortex.voxy.client.core.vk.VkBuffer;
+import me.cortex.voxy.client.core.vk.VkContext;
+import me.cortex.voxy.client.core.vk.VkSync;
+import me.cortex.voxy.client.core.vk.compute.VkBufferOps;
+import me.cortex.voxy.client.core.vk.compute.VkNodeCleaner;
+import me.cortex.voxy.client.core.vk.render.VkSectionGeometryData;
+import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VkCommandBuffer;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.common.util.AllocationArena;
 import me.cortex.voxy.common.util.MemoryBuffer;
@@ -92,7 +101,14 @@ public class AsyncNodeManager {
         // it MUST ONLY be accessed on the render thread
         // AsyncNodeManager will use an AsyncGeometryManager as the manager for the data store, and sync the results on the render thread
         this.geometryData = geometryData;
-        this.geometryCapacity = ((BasicSectionGeometryData)geometryData).getGeometryCapacityBytes();
+        int maxSections;
+        if (geometryData instanceof VkSectionGeometryData vkGeo) {
+            this.geometryCapacity = vkGeo.getGeometryCapacityBytes();
+            maxSections = vkGeo.getMaxSectionCount();
+        } else {
+            this.geometryCapacity = ((BasicSectionGeometryData)geometryData).getGeometryCapacityBytes();
+            maxSections = ((BasicSectionGeometryData)geometryData).getMaxSectionCount();
+        }
 
         this.maxNodeCount = maxNodeCount;
 
@@ -115,7 +131,7 @@ public class AsyncNodeManager {
         });
         this.thread.setName("Async Node Manager");
 
-        this.geometryManager = new BasicAsyncGeometryManager(((BasicSectionGeometryData)geometryData).getMaxSectionCount(), this.geometryCapacity);
+        this.geometryManager = new BasicAsyncGeometryManager(maxSections, this.geometryCapacity);
 
         this.router = new SectionUpdateRouter();
         this.router.setCallbacks(pos->{//On initial render gen, try get from geometry cache
@@ -177,19 +193,19 @@ public class AsyncNodeManager {
         return resultSet;
     }
 
-    private final Shader scatterWrite = Shader.make()
+    private final Shader scatterWrite = GraphicsBackend.isOpenGL() ? Shader.make()
             .define("INPUT_BUFFER_BINDING", 0)
             .define("OUTPUT_BUFFER1_BINDING", 1)
             .define("OUTPUT_BUFFER2_BINDING", 2)
             .add(ShaderType.COMPUTE, "voxy:util/scatter.comp")
-            .compile();
+            .compile() : null;
 
-    private final Shader multiMemcpy = Shader.make()
+    private final Shader multiMemcpy = GraphicsBackend.isOpenGL() ? Shader.make()
             .define("INPUT_HEADER_BUFFER_BINDING", 0)
             .define("INPUT_DATA_BUFFER_BINDING", 1)
             .define("OUTPUT_BUFFER_BINDING", 2)
             .add(ShaderType.COMPUTE, "voxy:util/memcpy.comp")
-            .compile();
+            .compile() : null;
 
     private void run() {
         if (this.workCounter.get() <= 0) {
@@ -608,6 +624,95 @@ public class AsyncNodeManager {
         }
     }
 
+    public void tickVulkan(
+            VkContext ctx,
+            VkCommandBuffer cmd,
+            VkBufferOps ops,
+            VkNodeCleaner cleaner,
+            VkBuffer nodeBuffer,
+            VkBuffer visibilityBuffer,
+            int visibilityFrameId
+    ) {
+        if (this.uncaughtException != null) {
+            throw new RuntimeException(this.uncaughtException);
+        }
+        var results = (SyncResults) RESULT_HANDLE.getAndSet(this, null);
+        if (results == null) {
+            return;
+        }
+
+        if (!results.tlnDelta.isEmpty()) {
+            var iter = results.tlnDelta.intIterator();
+            while (iter.hasNext()) {
+                int val = iter.nextInt();
+                if ((val & (1 << 31)) != 0) {
+                    this.tlnAddCallback.accept(val & (-1 >>> 1));
+                } else {
+                    this.tlnRemoveCallback.accept(val);
+                }
+            }
+        }
+
+        var store = (VkSectionGeometryData) this.geometryData;
+        store.setSectionCount(results.geometrySectionCount);
+
+        var upload = results.geometryUpload;
+        if (!upload.dataUploadPoints.isEmpty()) {
+            int copies = upload.dataUploadPoints.size();
+            long headerBytes = copies * 16L;
+            long dataBytes = upload.arena.getSize() * 8L;
+            if (dataBytes > 0) {
+                try (
+                        VkBuffer hdrBuf = VkBuffer.createHostUpload(ctx, headerBytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                        VkBuffer dataBuf = VkBuffer.createHostUpload(ctx, dataBytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+                ) {
+                    UnsafeUtil.memcpy(upload.scratchHeaderBuffer.address, hdrBuf.mappedAddress(), headerBytes);
+                    UnsafeUtil.memcpy(upload.scratchDataBuffer.address, dataBuf.mappedAddress(), dataBytes);
+                    hdrBuf.flush(0L, VK10.VK_WHOLE_SIZE);
+                    dataBuf.flush(0L, VK10.VK_WHOLE_SIZE);
+                    ops.dispatchMemcpy(cmd, hdrBuf, dataBuf, store.getGeometryBuffer(), copies);
+                    VkSync.computeWriteToComputeReadWrite(cmd);
+                }
+            }
+        }
+
+        if (!results.scatterWriteLocationMap.isEmpty()) {
+            int count = results.scatterWriteLocationMap.size();
+            int chunks = (count + 3) / 4;
+            long streamBytes = chunks * 80L;
+            try (VkBuffer scatterBuf = VkBuffer.createHostUpload(ctx, streamBytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+                MemoryUtil.memCopy(results.scatterWriteBuffer.address, scatterBuf.mappedAddress(), streamBytes);
+                scatterBuf.flush(0L, VK10.VK_WHOLE_SIZE);
+                ops.dispatchScatter(cmd, scatterBuf, nodeBuffer, store.getMetadataBuffer(), count);
+                VkSync.computeWriteToComputeReadWrite(cmd);
+            }
+        }
+
+        if (!results.cleanerOperations.isEmpty()) {
+            int count = results.cleanerOperations.size();
+            try (VkBuffer idBuf = VkBuffer.createHostUpload(ctx, count * 4L, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+                long ptr = idBuf.mappedAddress();
+                var iter = results.cleanerOperations.intIterator();
+                int idx = 0;
+                while (iter.hasNext()) {
+                    MemoryUtil.memPutInt(ptr + (idx++ * 4L), iter.nextInt());
+                }
+                idBuf.flush(0L, VK10.VK_WHOLE_SIZE);
+                cleaner.dispatchBatchSet(cmd, visibilityBuffer, idBuf, count, visibilityFrameId);
+                VkSync.computeWriteToComputeReadWrite(cmd);
+            }
+        }
+
+        this.currentMaxNodeId = results.currentMaxNodeId;
+        this.usedGeometryAmount = results.usedGeometry;
+
+        if (!RESULT_CACHE_1_HANDLE.compareAndSet(this, null, results)) {
+            if (!RESULT_CACHE_2_HANDLE.compareAndSet(this, null, results)) {
+                throw new IllegalStateException("Could not insert result into cache");
+            }
+        }
+    }
+
 
     public void setTLNAddRemoveCallbacks(IntConsumer add, IntConsumer remove) {
         this.tlnAddCallback = add;
@@ -780,8 +885,8 @@ public class AsyncNodeManager {
             result.scatterWriteBuffer.free();
         }
 
-        this.scatterWrite.free();
-        this.multiMemcpy.free();
+        if (this.scatterWrite != null) this.scatterWrite.free();
+        if (this.multiMemcpy != null) this.multiMemcpy.free();
         this.geometryCache.free();
     }
 

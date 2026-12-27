@@ -39,6 +39,13 @@ public class VoxyDebugScreenEntry implements DebugScreenEntry {
             List<String> renderLines = new ArrayList<>();
             vrs.addDebugInfo(renderLines);
             lines.addToGroup(VOXY_RENDER_DEBUG_GROUP, renderLines);
+        } else {
+            var vkVrs = IVoxyRenderSystemHolder.getNullableVulkan();
+            if (vkVrs != null) {
+                List<String> renderLines = new ArrayList<>();
+                vkVrs.addDebugInfo(renderLines);
+                lines.addToGroup(VOXY_RENDER_DEBUG_GROUP, renderLines);
+            }
         }
     }
 

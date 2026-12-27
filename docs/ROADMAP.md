@@ -21,11 +21,11 @@ Nenhum marco avanca antes de ser compilado, instalado na instancia real de teste
 - [x] Implementar compilador GLSL -> SPIR-V via `org.lwjgl.util.shaderc.Shaderc` + `VkComputePipeline` + `VkDescriptorAllocator`
 - **Resultado validado com `-Dvoxy.vkValidation=true`:** `Marco 1 GPU self-test PASSED (compute SSBO: 256/256 ok, storage image: 4096/4096 ok, elapsed=113ms)`, zero erros/leaks nas Vulkan Validation Layers.
 
-### Marco 2: Pipeline de Compute (Hi-Z, Traverser e Cleaner)
-- [ ] Portar shaders utilitarios (`memcpy`, `scatter`, `set`, `prefixsum`) para Vulkan GLSL / SPIR-V
-- [ ] Portar `HiZBuffer`, `HierarchicalOcclusionTraverser` e `NodeCleaner` para `VkComputePipeline`
-- [ ] Coletar telemetria de nos visiveis e contagem de draw calls indiretos gerados na GPU
-- **Criterio de aceite:** logs/debug screen mostram arvore de LODs populada e contagem de draws indiretos coerente com o backend OpenGL ao mover a camera.
+### Marco 2: Pipeline de Compute (Hi-Z, Traverser e Cleaner) (CONCLUIDO)
+- [x] Portar shaders utilitarios (`memcpy`, `scatter`, `set`, `prefixsum`) para Vulkan GLSL / SPIR-V
+- [x] Portar `HiZBuffer`, `HierarchicalOcclusionTraverser`, `NodeCleaner` e `MDIC` (`prep`, `cmdgen`, `buildtranslucents`) para `VkComputePipeline`
+- [x] Validar toda a suite de compute em GPU real com Vulkan Validation Layers
+- **Resultado validado com `-Dvoxy.vkValidation=true`:** `Marco 2 compute suite PASSED (prefixSum=1024/1024, scatter+memcpy=ok, HiZ(revZ)=ok, traversal=4/4 meshes, mdic(opaque=3, translucent=2), cleaner=ok, elapsed=69ms)`, zero erros nas Validation Layers.
 
 ### Marco 3: Renderizacao Vanilla Vulkan (sem Iris)
 - [ ] Portar `MDICSectionRenderer` usando `vkCmdDrawIndexedIndirectCount`

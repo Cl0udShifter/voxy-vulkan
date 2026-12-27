@@ -119,6 +119,10 @@ public class VoxyConfigMenu implements ConfigEntryPoint {
                                                 //CFG.sectionRenderDistance == c/16
                                                 vrs.setRenderDistance(CFG.sectionRenderDistance);
                                             }
+                                            var vkVrs = IVoxyRenderSystemHolder.getNullableVulkan();
+                                            if (vkVrs != null) {
+                                                vkVrs.setRenderDistance(CFG.sectionRenderDistance);
+                                            }
                                         }, "voxy:rendering", RENDER_RELOAD)
                                         .setImpact(OptionImpact.MEDIUM)
                         ), new Group(

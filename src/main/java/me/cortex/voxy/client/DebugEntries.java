@@ -1,5 +1,6 @@
 package me.cortex.voxy.client;
 
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
 import me.cortex.voxy.client.core.util.GPUTiming;
 import me.cortex.voxy.commonImpl.VoxyCommon;
@@ -44,7 +45,8 @@ public class DebugEntries {
                     return;
                 }
                 //Voxy instance active
-                displayer.addPriorityLine((IVoxyRenderSystemHolder.getNullable()==null?ChatFormatting.DARK_GREEN:ChatFormatting.GREEN)+"voxy-"+VoxyCommon.MOD_VERSION);
+                boolean hasRenderer = IVoxyRenderSystemHolder.getNullable() != null || IVoxyRenderSystemHolder.getNullableVulkan() != null;
+                displayer.addPriorityLine((hasRenderer ? ChatFormatting.GREEN : ChatFormatting.DARK_GREEN) + "voxy-" + VoxyCommon.MOD_VERSION);
             }
         });
 
@@ -64,7 +66,9 @@ public class DebugEntries {
         if ((entry!=DebugScreenEntryStatus.NEVER)!=previousGpuDebugEnabled) {
             previousGpuDebugEnabled ^= true;
 
-            GPUTiming.INSTANCE.setEnabled(previousGpuDebugEnabled);
+            if (GraphicsBackend.isOpenGL()) {
+                GPUTiming.INSTANCE.setEnabled(previousGpuDebugEnabled);
+            }
             RenderStatistics.enabled = previousGpuDebugEnabled;
             var renderer = Minecraft.getInstance().levelExtractor;
             if (renderer!=null)renderer.allChanged();

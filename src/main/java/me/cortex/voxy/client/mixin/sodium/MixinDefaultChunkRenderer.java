@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.backend.opengl.GlTextureView;
 import me.cortex.voxy.client.VoxyClient;
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.util.IrisUtil;
@@ -55,8 +56,7 @@ public abstract class MixinDefaultChunkRenderer extends ShaderChunkRenderer {
 
     @Inject(method = "prepare", at = @At(value = "TAIL"))
     private void voxy$forceOpaque(ChunkRenderListIterable renderLists, CameraTransform cameraTransform, boolean indexedRenderingEnabled, CallbackInfo ci) {
-        var renderer = IVoxyRenderSystemHolder.getNullable();
-        if (renderer != null) {
+        if (IVoxyRenderSystemHolder.getNullable() != null || IVoxyRenderSystemHolder.getNullableVulkan() != null) {
             this.shouldDraw[DefaultTerrainRenderPasses.getPassIndex(DefaultTerrainRenderPasses.CUTOUT)] = true;
         }
     }
@@ -65,6 +65,13 @@ public abstract class MixinDefaultChunkRenderer extends ShaderChunkRenderer {
     private void doRender(ChunkRenderMatrices matrices, TerrainRenderPass renderPass, CameraTransform camera, FogParameters fogParameters) {
         if (renderPass == DefaultTerrainRenderPasses.CUTOUT) {
             if (IrisUtil.irisShadowActive()) {
+                return;
+            }
+            if (GraphicsBackend.isVulkan()) {
+                var vkRenderer = IVoxyRenderSystemHolder.getNullableVulkan();
+                if (vkRenderer != null && !IrisUtil.irisShaderPackEnabled()) {
+                    vkRenderer.captureFrame(matrices.projection(), matrices.modelView(), fogParameters, renderPass.getTarget(), camera.x, camera.y, camera.z);
+                }
                 return;
             }
             var renderer = IVoxyRenderSystemHolder.getNullable();

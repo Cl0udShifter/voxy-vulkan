@@ -1,15 +1,20 @@
 package me.cortex.voxy.client.mixin.minecraft;
 
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import me.cortex.voxy.client.VoxyClientInstance;
 import me.cortex.voxy.client.config.VoxyConfig;
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
 import me.cortex.voxy.client.core.VoxyRenderSystem;
 import me.cortex.voxy.client.core.util.IrisUtil;
+import me.cortex.voxy.client.core.vk.render.VkVoxyRenderSystem;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.common.world.WorldEngine;
 import me.cortex.voxy.commonImpl.VoxyCommon;
 import me.cortex.voxy.commonImpl.WorldIdentifier;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
+import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
@@ -24,15 +29,39 @@ import java.util.Objects;
 public abstract class MixinLevelRenderer implements IVoxyRenderSystemHolder {
     @Unique @Nullable private WorldIdentifier identifier;
     @Unique private @Nullable VoxyRenderSystem renderer;
+    @Unique private @Nullable VkVoxyRenderSystem vkRenderer;
 
     @Override
     public VoxyRenderSystem voxy$getRenderSystem() {
         return this.renderer;
     }
 
+    @Override
+    public @Nullable VkVoxyRenderSystem voxy$getVulkanRenderSystem() {
+        return this.vkRenderer;
+    }
+
     @Inject(method = "close", at = @At("HEAD"))
     private void voxy$injectClose(CallbackInfo ci) {
         this.voxy$shutdownRenderer();
+    }
+
+    @Inject(
+            method = "lambda$addMainPass$0",
+            at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/commands/RenderPass;close()V", ordinal = 0, shift = At.Shift.AFTER)
+    )
+    private void voxy$renderVulkanAfterMainPass(
+            GpuBufferSlice fogBuffer,
+            FeatureRenderDispatcher.PreparedFrame preparedFrame,
+            boolean useOit,
+            ChunkSectionsToRender sectionsToRender,
+            boolean hasAlwaysOnTop,
+            boolean renderBlockOutline,
+            CallbackInfo ci
+    ) {
+        if (this.vkRenderer != null && !IrisUtil.irisShaderPackEnabled()) {
+            this.vkRenderer.renderCapturedFrame();
+        }
     }
 
     @Override
@@ -41,14 +70,11 @@ public abstract class MixinLevelRenderer implements IVoxyRenderSystemHolder {
             this.renderer.shutdown();
             this.renderer = null;
         }
+        if (this.vkRenderer != null) {
+            this.vkRenderer.shutdown();
+            this.vkRenderer = null;
+        }
     }
-
-    /*
-    @Override
-    public void voxy$reloadRenderer() {
-        this.voxy$shutdownRenderer();
-        this.voxy$createRenderer();
-    }*/
 
     @Override
     public void voxy$setWorld(Level level) {
@@ -60,7 +86,7 @@ public abstract class MixinLevelRenderer implements IVoxyRenderSystemHolder {
 
     @Override
     public void voxy$createRenderer() {
-        if (this.renderer != null) throw new IllegalStateException("Cannot have multiple renderers");
+        if (this.renderer != null || this.vkRenderer != null) throw new IllegalStateException("Cannot have multiple renderers");
         if (!VoxyConfig.CONFIG.enabled) {
             Logger.info("Not creating renderer due to disabled");
             return;
@@ -91,6 +117,11 @@ public abstract class MixinLevelRenderer implements IVoxyRenderSystemHolder {
     private void voxy$createEngineDirect(WorldEngine world) {
         var instance = world.instanceIn;
         if (instance == null) throw new IllegalStateException();//in theory this could be null if is like in a test suit or something
+        if (GraphicsBackend.isVulkan()) {
+            this.vkRenderer = new VkVoxyRenderSystem(world, instance.getServiceManager());
+            instance.updateDedicatedThreads();
+            return;
+        }
         try {
             this.renderer = new VoxyRenderSystem(world, instance.getServiceManager());
         } catch (RuntimeException e) {

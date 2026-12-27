@@ -327,6 +327,15 @@ public class ModelFactory {
         var upload = this.uploadResults.poll();
         if (upload==null) return;
 
+        if (this.storage.isVulkan()) {
+            do {
+                upload.upload(this.storage);
+                upload.free();
+                upload = this.uploadResults.poll();
+            } while (upload != null);
+            return;
+        }
+
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
@@ -360,6 +369,16 @@ public class ModelFactory {
         }
 
         public void upload(ModelStore store) {//Uploads and resets for reuse
+            if (store.isVulkan()) {
+                store.vkStore().queueModelUpload(this.modelId, this.model, this.biomeUploadIndex, this.biomeUpload, this.texture, this.hasMips);
+                if (this.biomeUpload != null) {
+                    this.biomeUploadIndex = -1;
+                    this.biomeUpload.free();
+                    this.biomeUpload = null;
+                }
+                this.modelId = -1;
+                return;
+            }
             this.upload(store.modelBuffer, store.modelColourBuffer, store.textures);
         }
 
@@ -727,6 +746,12 @@ public class ModelFactory {
         }
 
         public void upload(ModelStore store) {
+            if (store.isVulkan()) {
+                store.vkStore().queueBiomeTableUpload(this.biomeColourBuffer, this.modelBiomeIndexPairs);
+                this.biomeColourBuffer.free();
+                this.modelBiomeIndexPairs.free();
+                return;
+            }
             this.upload(store.modelBuffer, store.modelColourBuffer);
         }
 
