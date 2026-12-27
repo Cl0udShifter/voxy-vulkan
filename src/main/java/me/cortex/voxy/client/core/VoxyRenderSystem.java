@@ -8,6 +8,8 @@ import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import me.cortex.voxy.client.TimingStatistics;
 import me.cortex.voxy.client.VoxyClient;
 import me.cortex.voxy.client.config.VoxyConfig;
+import me.cortex.voxy.client.core.diag.GlDiagDumper;
+import me.cortex.voxy.client.core.diag.VoxyDiagnosticCapture;
 import me.cortex.voxy.client.core.gl.GlBuffer;
 import me.cortex.voxy.client.core.gl.GlTexture;
 import me.cortex.voxy.client.core.model.ModelBakerySubsystem;
@@ -327,6 +329,12 @@ public class VoxyRenderSystem {
         GPUTiming.INSTANCE.marker();
         //The entire rendering pipeline (excluding the chunkbound thing)
         this.pipeline.runPipeline(viewport, sourceDepthTexture, sourceColourTexture, scrWidth, scrHeight);
+        if (VoxyDiagnosticCapture.isBurstFrameActive() && !(this.pipeline instanceof IrisVoxyRenderPipeline)) {
+            GlDiagDumper.captureDepthTexture("depth_bound", viewport.depthBoundingBuffer.getDepthTex().id);
+            GlDiagDumper.captureDepthTexture("mc_depthtex", sourceDepthTexture);
+            GlDiagDumper.captureDepthTexture("lod_depth", this.pipeline.fb.getDepthTex().id);
+            GlDiagDumper.finishFrameTelemetry(viewport, this.properties);
+        }
         GPUTiming.INSTANCE.marker();
 
 

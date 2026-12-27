@@ -99,6 +99,17 @@ public final class VkBoundRenderer implements AutoCloseable {
         return this.intCount >> 1;
     }
 
+    public long[] copyBoundChunksSnapshot() {
+        int count = this.intCount >> 1;
+        long[] out = new long[count];
+        for (int i = 0; i < count; i++) {
+            long lo = Integer.toUnsignedLong(this.visibleSections[i * 2]);
+            long hi = Integer.toUnsignedLong(this.visibleSections[i * 2 + 1]);
+            out[i] = lo | (hi << 32);
+        }
+        return out;
+    }
+
     public VkCommandBuffer render(
             VkCommandBuffer cmd,
             VkSharedIndexBuffer sharedIndexBuffer,

@@ -1,5 +1,7 @@
 package me.cortex.voxy.client.core;
 
+import me.cortex.voxy.client.core.diag.GlDiagDumper;
+import me.cortex.voxy.client.core.diag.VoxyDiagnosticCapture;
 import me.cortex.voxy.client.core.gl.GlBuffer;
 import me.cortex.voxy.client.core.model.ModelBakerySubsystem;
 import me.cortex.voxy.client.core.rendering.Viewport;
@@ -144,6 +146,13 @@ public class IrisVoxyRenderPipeline extends AbstractRenderPipeline {
             srcWidth = viewport.width;
             srcHeight = viewport.height;
         }
+        if (VoxyDiagnosticCapture.isBurstFrameActive()) {
+            GlDiagDumper.captureDepthTexture("depth_bound", viewport.depthBoundingBuffer.getDepthTex().id);
+            GlDiagDumper.captureDepthTexture("iris_depthtex0", sourceDepthTexture);
+            if (this.boundOpaqueDrawTargets != null && this.boundOpaqueDrawTargets.length > 0) {
+                GlDiagDumper.captureColorTexture("colortex0_before", this.boundOpaqueDrawTargets[0]);
+            }
+        }
         this.initDepthStencil(viewport, sourceDepthTexture, this.fb.framebuffer.id, srcWidth, srcHeight, viewport.width, viewport.height);
         return this.fb.getDepthTex().id;
     }
@@ -175,10 +184,26 @@ public class IrisVoxyRenderPipeline extends AbstractRenderPipeline {
             msk |= GL_COLOR_BUFFER_BIT;
         }
         glBlitNamedFramebuffer(this.fb.framebuffer.id, this.fbTranslucent.framebuffer.id, 0,0, viewport.width, viewport.height, 0,0, viewport.width, viewport.height, msk, GL_NEAREST);
+        if (VoxyDiagnosticCapture.isBurstFrameActive()) {
+            if (this.boundOpaqueDrawTargets != null && this.boundOpaqueDrawTargets.length > 0) {
+                GlDiagDumper.captureColorTexture("colortex0_after_opaque", this.boundOpaqueDrawTargets[0]);
+                if (this.boundOpaqueDrawTargets.length > 1) {
+                    GlDiagDumper.captureColorTexture("colortex6_after_opaque", this.boundOpaqueDrawTargets[1]);
+                }
+            }
+            GlDiagDumper.captureDepthTexture("vx_depth_opaque", this.fb.getDepthTex().id);
+        }
     }
 
     @Override
     protected void finish(Viewport<?> viewport, int sourceDepthTexture, int outputFramebuffer, int srcWidth, int srcHeight) {
+        if (VoxyDiagnosticCapture.isBurstFrameActive()) {
+            if (this.boundTranslucentDrawTargets != null && this.boundTranslucentDrawTargets.length > 0) {
+                GlDiagDumper.captureColorTexture("colortex0_after_trans", this.boundTranslucentDrawTargets[0]);
+            }
+            GlDiagDumper.captureDepthTexture("vx_depth_trans", this.fbTranslucent.getDepthTex().id);
+            GlDiagDumper.finishFrameTelemetry(viewport, this.properties);
+        }
         if (this.data.renderToVanillaDepth) {
             //We can only depthblit out if destination size is the same, if they arnt, force them tobe
             boolean mustFiddledViewport = srcWidth != viewport.width  || srcHeight != viewport.height;
