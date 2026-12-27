@@ -62,7 +62,8 @@ public final class VkGraphicsPipeline implements AutoCloseable {
             boolean depthTest,
             boolean depthWrite,
             int depthCompareOp,
-            boolean blendEnable
+            boolean blendEnable,
+            boolean colorWrite
     ) {
         this.ctx = ctx;
         this.pushConstantSize = pushConstantSize;
@@ -143,8 +144,10 @@ public final class VkGraphicsPipeline implements AutoCloseable {
 
             VkPipelineColorBlendAttachmentState.Buffer colorBlendAtt = VkPipelineColorBlendAttachmentState.calloc(1, stack);
             colorBlendAtt.get(0)
-                    .colorWriteMask(VK10.VK_COLOR_COMPONENT_R_BIT | VK10.VK_COLOR_COMPONENT_G_BIT
-                            | VK10.VK_COLOR_COMPONENT_B_BIT | VK10.VK_COLOR_COMPONENT_A_BIT)
+                    .colorWriteMask(colorWrite
+                            ? (VK10.VK_COLOR_COMPONENT_R_BIT | VK10.VK_COLOR_COMPONENT_G_BIT
+                               | VK10.VK_COLOR_COMPONENT_B_BIT | VK10.VK_COLOR_COMPONENT_A_BIT)
+                            : 0)
                     .blendEnable(blendEnable);
             if (blendEnable) {
                 colorBlendAtt.get(0)
@@ -231,6 +234,7 @@ public final class VkGraphicsPipeline implements AutoCloseable {
         private boolean depthWrite = true;
         private int depthCompareOp = VK10.VK_COMPARE_OP_GREATER_OR_EQUAL;
         private boolean blendEnable = false;
+        private boolean colorWrite = true;
 
         private Builder(VkContext ctx, String name, String vertSource, String fragSource, long renderPass) {
             this.ctx = ctx;
@@ -277,11 +281,16 @@ public final class VkGraphicsPipeline implements AutoCloseable {
             return this;
         }
 
+        public Builder colorWrite(boolean enable) {
+            this.colorWrite = enable;
+            return this;
+        }
+
         public VkGraphicsPipeline build() {
             return new VkGraphicsPipeline(
                     this.ctx, this.name, this.vertSource, this.fragSource, this.renderPass,
                     this.bindings, this.pushConstantSize, this.pushConstantStages,
-                    this.cullMode, this.frontFace, this.depthTest, this.depthWrite, this.depthCompareOp, this.blendEnable
+                    this.cullMode, this.frontFace, this.depthTest, this.depthWrite, this.depthCompareOp, this.blendEnable, this.colorWrite
             );
         }
     }

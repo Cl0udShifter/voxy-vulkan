@@ -75,11 +75,11 @@ void main() {
     if (useDiscard() && (textureLod(blockModelAtlas, texPos, 0.0).a <= 0.1)) {
         discard;
     }
+    outColour = vec4(computeColour(texPos, colour).rgb, 1.0);
     #else
     if (textureLod(blockModelAtlas, texPos, 0.0).a == 0.0) {
         discard;
     }
-    #endif
-
     outColour = computeColour(texPos, colour);
+    #endif
 }

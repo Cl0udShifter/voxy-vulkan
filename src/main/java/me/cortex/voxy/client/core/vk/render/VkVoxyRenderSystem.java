@@ -133,6 +133,7 @@ public final class VkVoxyRenderSystem {
 
     // Offscreen LOD RenderPass & targets
     private final long lodRenderPass;
+    private final VkGraphicsPipeline setupDepthPipe;
     private final VkGraphicsPipeline opaquePipe;
     private final VkGraphicsPipeline translucentPipe;
     private @Nullable VkImage lodColor;
@@ -268,6 +269,22 @@ public final class VkVoxyRenderSystem {
 
             int depthCompare = this.properties.isReverseZ() ? VK10.VK_COMPARE_OP_GREATER_OR_EQUAL : VK10.VK_COMPARE_OP_LESS_OR_EQUAL;
 
+            String setupVertSrc = VkShaderSource.of("voxy:vk/post/composite.vert").build();
+            String setupDepthFragSrc = VkShaderSource.of("voxy:vk/post/setup_depth.frag")
+                    .defineIf("USE_ZERO_ONE_DEPTH", this.properties.isZero2One())
+                    .defineIf("USE_REVERSE_Z", this.properties.isReverseZ())
+                    .build();
+
+            this.setupDepthPipe = VkGraphicsPipeline.builder(this.ctx, "vk/post/setup_depth", setupVertSrc, setupDepthFragSrc, this.lodRenderPass)
+                    .combinedImageSampler(0, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .cullMode(VK10.VK_CULL_MODE_NONE)
+                    .frontFace(VK10.VK_FRONT_FACE_CLOCKWISE)
+                    .depth(true, true, VK10.VK_COMPARE_OP_ALWAYS)
+                    .blend(false)
+                    .colorWrite(false)
+                    .build();
+
+            // Voxy disables backface culling (MDICSectionRenderer uses glDisable(GL_CULL_FACE); cmdgen handles face culling)
             this.opaquePipe = VkGraphicsPipeline.builder(this.ctx, "vk/mdic/quads_opaque", vertSrc, opaqueFragSrc, this.lodRenderPass)
                     .uniformBuffer(0, VK10.VK_SHADER_STAGE_VERTEX_BIT | VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
                     .storageBuffer(1, VK10.VK_SHADER_STAGE_VERTEX_BIT)
@@ -276,7 +293,7 @@ public final class VkVoxyRenderSystem {
                     .storageBuffer(4, VK10.VK_SHADER_STAGE_VERTEX_BIT)
                     .combinedImageSampler(5, VK10.VK_SHADER_STAGE_VERTEX_BIT)
                     .combinedImageSampler(6, VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .cullMode(VK10.VK_CULL_MODE_BACK_BIT)
+                    .cullMode(VK10.VK_CULL_MODE_NONE)
                     .frontFace(VK10.VK_FRONT_FACE_CLOCKWISE)
                     .depth(true, true, depthCompare)
                     .blend(false)
@@ -485,7 +502,8 @@ public final class VkVoxyRenderSystem {
                 VK10.VK_IMAGE_LAYOUT_GENERAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
                 KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR,
-                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
         );
         this.hiZBuffer.buildFromDepthView(cmd, depthSampleView, VK10.VK_IMAGE_LAYOUT_GENERAL, width, height);
@@ -570,6 +588,13 @@ public final class VkVoxyRenderSystem {
 
             VK10.vkCmdBeginRenderPass(cmd, rpBegin, VK10.VK_SUBPASS_CONTENTS_INLINE);
             setViewportAndScissor(stack, cmd, width, height);
+
+            // Mask out pixels already covered by Minecraft vanilla terrain (sets lodDepth = NEAR)
+            this.setupDepthPipe.beginBind(cmd)
+                    .combinedImageSampler(0, depthSampleView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler)
+                    .bind();
+            VK10.vkCmdDraw(cmd, 3, 1, 0, 0);
+
             this.sharedIndexBuffer.bind(cmd);
 
             // Opaque pass
@@ -625,13 +650,16 @@ public final class VkVoxyRenderSystem {
             VkSync.memoryBarrier(
                     cmd,
                     KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR
+                            | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR
                             | KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR
                             | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR,
                     KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+                            | KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
                             | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
                             | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR,
                     KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR
                             | KHRSynchronization2.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT_KHR
+                            | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR
                             | KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
                     KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR
                             | KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
@@ -1114,6 +1142,7 @@ public final class VkVoxyRenderSystem {
             this.ctx.deferDestroy(() -> VK10.vkDestroyImageView(dev, old, null));
         }
 
+        this.setupDepthPipe.close();
         this.opaquePipe.close();
         this.translucentPipe.close();
         VkDevice dev = this.ctx.device();
