@@ -29,14 +29,14 @@ public class MixinIrisRenderingPipeline implements IGetVoxyPatchData, IGetIrisVo
 
     @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/irisshaders/iris/pipeline/transform/ShaderPrinter;resetPrintState()V", shift = At.Shift.AFTER))
     private void voxy$injectPatchDataStore(ProgramSet programSet, CallbackInfo ci) {
-        if (GraphicsBackend.isOpenGL() && IrisUtil.SHADER_SUPPORT) {
+        if (IrisUtil.SHADER_SUPPORT) {
             this.patchData = ((IGetVoxyPatchData) programSet).voxy$getPatchData();
         }
     }
 
     @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/irisshaders/iris/pipeline/IrisRenderingPipeline;createSetupComputes([Lnet/irisshaders/iris/shaderpack/programs/ComputeSource;Lnet/irisshaders/iris/shaderpack/programs/ProgramSet;Lnet/irisshaders/iris/shaderpack/texture/TextureStage;)[Lnet/irisshaders/iris/pipeline/programs/ComputeProgram;"))
     private void voxy$injectPipeline(ProgramSet programSet, CallbackInfo ci) {
-        if (GraphicsBackend.isOpenGL() && this.patchData != null) {
+        if (this.patchData != null) {
             this.pipeline = IrisVoxyRenderPipelineData.buildPipeline((IrisRenderingPipeline)(Object)this, this.patchData, this.customUniforms, this.shaderStorageBufferHolder);
         }
     }
@@ -44,11 +44,30 @@ public class MixinIrisRenderingPipeline implements IGetVoxyPatchData, IGetIrisVo
     @Inject(method = "beginLevelRendering", at = @At(value = "INVOKE", target = "Lnet/irisshaders/iris/uniforms/FrameUpdateNotifier;onNewFrame()V", shift = At.Shift.BEFORE), remap = false)
     private void voxy$injectViewportSetup(CallbackInfo ci) {
         if (IrisUtil.CAPTURED_VIEWPORT_PARAMETERS != null) {
-            var renderer = IVoxyRenderSystemHolder.getNullable();
-            if (renderer != null) {
-                IrisUtil.CAPTURED_VIEWPORT_PARAMETERS.apply(renderer);
-                IrisUtil.CAPTURED_VIEWPORT_PARAMETERS = null;
-                IrisUtil.USED_IRIS_VIEWPORT = true;
+            if (GraphicsBackend.isVulkan()) {
+                var vkRenderer = IVoxyRenderSystemHolder.getNullableVulkan();
+                if (vkRenderer != null) {
+                    vkRenderer.setupIrisViewport(IrisUtil.CAPTURED_VIEWPORT_PARAMETERS, this.pipeline);
+                    IrisUtil.CAPTURED_VIEWPORT_PARAMETERS = null;
+                    IrisUtil.USED_IRIS_VIEWPORT = true;
+                }
+            } else {
+                var renderer = IVoxyRenderSystemHolder.getNullable();
+                if (renderer != null) {
+                    IrisUtil.CAPTURED_VIEWPORT_PARAMETERS.apply(renderer);
+                    IrisUtil.CAPTURED_VIEWPORT_PARAMETERS = null;
+                    IrisUtil.USED_IRIS_VIEWPORT = true;
+                }
+            }
+        }
+    }
+
+    @Inject(method = "beginTranslucents", at = @At("HEAD"), remap = false)
+    private void voxy$renderVulkanIrisLods(CallbackInfo ci) {
+        if (GraphicsBackend.isVulkan() && this.pipeline != null) {
+            var vkRenderer = IVoxyRenderSystemHolder.getNullableVulkan();
+            if (vkRenderer != null) {
+                vkRenderer.renderIrisFrame((IrisRenderingPipeline)(Object)this, this.pipeline);
             }
         }
     }

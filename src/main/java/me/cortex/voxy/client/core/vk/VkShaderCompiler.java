@@ -7,8 +7,11 @@ import org.lwjgl.util.shaderc.Shaderc;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 public final class VkShaderCompiler implements AutoCloseable {
     public enum Stage {
@@ -70,6 +73,10 @@ public final class VkShaderCompiler implements AutoCloseable {
             if (status != Shaderc.shaderc_compilation_status_success) {
                 String err = Shaderc.shaderc_result_get_error_message(result);
                 Logger.error("[Voxy/Vulkan] Shader compilation failed (" + name + "):\n" + err);
+                try {
+                    Files.writeString(Path.of("VOXY_VK_SHADER_DUMP.txt"), "// " + name + "\n" + glslSource);
+                } catch (IOException ignored) {
+                }
                 throw new IllegalStateException("Shader compilation failed for " + name + ": " + err);
             }
             long warnings = Shaderc.shaderc_result_get_num_warnings(result);

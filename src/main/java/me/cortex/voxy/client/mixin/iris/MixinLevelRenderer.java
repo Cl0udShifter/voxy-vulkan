@@ -29,11 +29,13 @@ public class MixinLevelRenderer {
 
     @Inject(method = "render", at = @At("HEAD"), order = 100)
     private void voxy$injectIrisCompat(GraphicsResourceAllocator resourceAllocator, boolean renderOutline, CameraRenderState cameraState, GpuBufferSlice terrainFog, boolean consistentDepthRequired, CallbackInfo ci) {
-        if (GraphicsBackend.isOpenGL() && IrisUtil.irisShaderPackEnabled()) {
+        if (IrisUtil.irisShaderPackEnabled()) {
             var renderer = IVoxyRenderSystemHolder.getNullableHolder();
             if (renderer != null) {
-                //Fixthe fucking viewport dims, fuck iris
-                glViewport(0,0, Minecraft.getInstance().gameRenderer.mainRenderTarget().width, Minecraft.getInstance().gameRenderer.mainRenderTarget().height);
+                if (GraphicsBackend.isOpenGL()) {
+                    //Fixthe fucking viewport dims, fuck iris
+                    glViewport(0,0, Minecraft.getInstance().gameRenderer.mainRenderTarget().width, Minecraft.getInstance().gameRenderer.mainRenderTarget().height);
+                }
 
                 var pos = cameraState.pos;
                 var gameRendererStorage = (GameRendererStorage) this.gameRenderer;

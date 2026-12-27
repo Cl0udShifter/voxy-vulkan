@@ -1,14 +1,17 @@
 package me.cortex.voxy.client.iris;
 
 import com.google.common.collect.ImmutableSet;
+import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.opengl.GlBuffer;
 import com.mojang.renderpearl.backend.opengl.GlTextureView;
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
 import it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectFunction;
 import kroppeb.stareval.function.FunctionReturn;
 import kroppeb.stareval.function.Type;
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.IrisVoxyRenderPipeline;
 import me.cortex.voxy.client.core.rendering.util.LightMapHelper;
 import me.cortex.voxy.client.mixin.iris.IrisRenderingPipelineAccessor;
@@ -47,12 +50,17 @@ public class IrisVoxyRenderPipelineData {
     public final int[] translucentDrawTargets;
     private final Supplier<int[]> opaqueDrawTargetsSupplier;
     private final Supplier<int[]> translucentDrawTargetsSupplier;
+    private final Supplier<VulkanGpuTextureView[]> vkOpaqueDrawTargetsSupplier;
+    private final Supplier<VulkanGpuTextureView[]> vkTranslucentDrawTargetsSupplier;
     private final String opaquePatch;
     private final String translucentPatch;
     private final StructLayout uniforms;
     private final Runnable blendingSetup;
+    public final Int2ObjectMap<IrisShaderPatch.BlendState> blendStates;
     private final ImageSet imageSet;
     private final SSBOSet ssboSet;
+    private final VkImageSet vkImageSet;
+    private final VkSSBOSet vkSsboSet;
     public final boolean renderToVanillaDepth;
     public final float[] resolutionScale;
     public final String TAA;
@@ -61,17 +69,34 @@ public class IrisVoxyRenderPipelineData {
     public final boolean skipShaderDepthHackFix;
     public final boolean useDynamicFarPlane;
 
-    private IrisVoxyRenderPipelineData(IrisShaderPatch patch, Supplier<int[]> opaqueDrawTargetsSupplier, Supplier<int[]> translucentDrawTargetsSupplier, StructLayout uniformSet, Runnable blendingSetup, ImageSet imageSet, SSBOSet ssboSet) {
+    private IrisVoxyRenderPipelineData(
+            IrisShaderPatch patch,
+            Supplier<int[]> opaqueDrawTargetsSupplier,
+            Supplier<int[]> translucentDrawTargetsSupplier,
+            Supplier<VulkanGpuTextureView[]> vkOpaqueDrawTargetsSupplier,
+            Supplier<VulkanGpuTextureView[]> vkTranslucentDrawTargetsSupplier,
+            StructLayout uniformSet,
+            Runnable blendingSetup,
+            ImageSet imageSet,
+            SSBOSet ssboSet,
+            VkImageSet vkImageSet,
+            VkSSBOSet vkSsboSet
+    ) {
         this.opaqueDrawTargetsSupplier = opaqueDrawTargetsSupplier;
         this.translucentDrawTargetsSupplier = translucentDrawTargetsSupplier;
-        this.opaqueDrawTargets = opaqueDrawTargetsSupplier.get();
-        this.translucentDrawTargets = translucentDrawTargetsSupplier.get();
+        this.vkOpaqueDrawTargetsSupplier = vkOpaqueDrawTargetsSupplier;
+        this.vkTranslucentDrawTargetsSupplier = vkTranslucentDrawTargetsSupplier;
+        this.opaqueDrawTargets = opaqueDrawTargetsSupplier != null ? opaqueDrawTargetsSupplier.get() : null;
+        this.translucentDrawTargets = translucentDrawTargetsSupplier != null ? translucentDrawTargetsSupplier.get() : null;
         this.opaquePatch = patch.getPatchOpaqueSource();
         this.translucentPatch = patch.getPatchTranslucentSource();
         this.uniforms = uniformSet;
         this.blendingSetup = blendingSetup;
+        this.blendStates = patch.getBlending();
         this.imageSet = imageSet;
         this.ssboSet = ssboSet;
+        this.vkImageSet = vkImageSet;
+        this.vkSsboSet = vkSsboSet;
         this.renderToVanillaDepth = patch.emitToVanillaDepth();
         this.TAA = patch.getTAAShift();
         this.resolutionScale = patch.getRenderScale();
@@ -89,7 +114,18 @@ public class IrisVoxyRenderPipelineData {
         return this.imageSet;
     }
 
+    public VkImageSet getVkImageSet() {
+        return this.vkImageSet;
+    }
+
+    public VkSSBOSet getVkSsboSet() {
+        return this.vkSsboSet;
+    }
+
     public int getSamplerCount() {
+        if (this.vkImageSet != null) {
+            return this.vkImageSet.entries().size();
+        }
         return this.imageSet == null ? 0 : this.imageSet.count();
     }
 
@@ -99,6 +135,14 @@ public class IrisVoxyRenderPipelineData {
 
     public int[] resolveTranslucentDrawTargets() {
         return this.translucentDrawTargetsSupplier.get();
+    }
+
+    public VulkanGpuTextureView[] resolveVkOpaqueDrawTargets() {
+        return this.vkOpaqueDrawTargetsSupplier.get();
+    }
+
+    public VulkanGpuTextureView[] resolveVkTranslucentDrawTargets() {
+        return this.vkTranslucentDrawTargetsSupplier.get();
     }
 
     public StructLayout getUniforms() {
@@ -117,23 +161,45 @@ public class IrisVoxyRenderPipelineData {
 
     public static IrisVoxyRenderPipelineData buildPipeline(IrisRenderingPipeline ipipe, IrisShaderPatch patch, CustomUniforms cu, ShaderStorageBufferHolder ssboHolder) {
         var uniforms = createUniformLayoutStructAndUpdater(createUniformSet(cu, patch));
-
-
-        var imageSet = createImageSet(ipipe, patch);
-
-        var ssboSet = createSSBOLayouts(patch.getSSBOs(), ssboHolder);
-
         var renderTargets = ((IrisRenderingPipelineAccessor)ipipe).getRenderTargets();
         var flippedAfterPrepare = ipipe.getFlippedAfterPrepare();
         var opaqueTargets = patch.getOpqaueTargets();
         var translucentTargets = patch.getTranslucentTargets();
+
+        if (GraphicsBackend.isVulkan()) {
+            var vkImageSet = createVkImageSet(ipipe, patch);
+            var vkSsboSet = createVkSSBOLayouts(patch.getSSBOs(), ssboHolder);
+            Supplier<VulkanGpuTextureView[]> vkOpaqueSupplier = () -> getVkDrawBuffers(opaqueTargets, flippedAfterPrepare, renderTargets);
+            Supplier<VulkanGpuTextureView[]> vkTranslucentSupplier = () -> getVkDrawBuffers(translucentTargets, flippedAfterPrepare, renderTargets);
+            return new IrisVoxyRenderPipelineData(
+                    patch, null, null, vkOpaqueSupplier, vkTranslucentSupplier,
+                    uniforms, null, null, null, vkImageSet, vkSsboSet
+            );
+        }
+
+        var imageSet = createImageSet(ipipe, patch);
+        var ssboSet = createSSBOLayouts(patch.getSSBOs(), ssboHolder);
         Supplier<int[]> opaqueDrawTargetsSupplier = () -> getDrawBuffers(opaqueTargets, flippedAfterPrepare, renderTargets);
         Supplier<int[]> translucentDrawTargetsSupplier = () -> getDrawBuffers(translucentTargets, flippedAfterPrepare, renderTargets);
 
-
-
         //TODO: need to transform the string patch with the uniform decleration aswell as sampler declerations
-        return new IrisVoxyRenderPipelineData(patch, opaqueDrawTargetsSupplier, translucentDrawTargetsSupplier, uniforms, patch.createBlendSetup(), imageSet, ssboSet);
+        return new IrisVoxyRenderPipelineData(
+                patch, opaqueDrawTargetsSupplier, translucentDrawTargetsSupplier, null, null,
+                uniforms, patch.createBlendSetup(), imageSet, ssboSet, null, null
+        );
+    }
+
+    private static VulkanGpuTextureView[] getVkDrawBuffers(int[] targets, ImmutableSet<Integer> stageWritesToAlt, RenderTargets rt) {
+        VulkanGpuTextureView[] views = new VulkanGpuTextureView[targets.length];
+        for (int i = 0; i < targets.length; i++) {
+            RenderTarget target = rt.getOrCreate(targets[i]);
+            GpuTextureView view = target.getTextureView(stageWritesToAlt.contains(targets[i]), false);
+            if (!(view instanceof VulkanGpuTextureView vkView)) {
+                throw new IllegalStateException("Expected VulkanGpuTextureView for Iris RenderTarget " + targets[i] + ", got " + view);
+            }
+            views[i] = vkView;
+        }
+        return views;
     }
 
     private static int unwrapGlTextureId(GpuTextureView view) {
@@ -556,5 +622,142 @@ public class IrisVoxyRenderPipelineData {
             }
         };
         return new SSBOSet(builder.toString(), bindingFunction);
+    }
+
+    public record VkSamplerEntry(
+            String name,
+            String samplerType,
+            boolean isShadow,
+            Supplier<GpuTextureView> textureSupplier,
+            Supplier<IrisImage> imageSupplier,
+            Supplier<GlSampler> irisSamplerSupplier,
+            Supplier<GpuSampler> nativeSamplerSupplier,
+            boolean isLightmap
+    ) {}
+
+    public record VkImageSet(String layout, List<VkSamplerEntry> entries) {}
+
+    public record VkSSBOEntry(int irisIndex, int bindingOffset) {}
+
+    public record VkSSBOSet(String layout, List<VkSSBOEntry> entries, ShaderStorageBufferHolder holder) {}
+
+    private static VkImageSet createVkImageSet(IrisRenderingPipeline ipipe, IrisShaderPatch patch) {
+        var samplerDataSet = patch.getSamplerSet();
+        if (samplerDataSet == null) return null;
+        Set<String> samplerNameSet = new LinkedHashSet<>(samplerDataSet.keySet());
+        if (samplerNameSet.isEmpty()) return null;
+
+        Map<String, VkSamplerEntry> found = new LinkedHashMap<>();
+
+        SamplerHolder samplerBuilder = new SamplerHolder() {
+            @Override
+            public boolean hasSampler(String s) {
+                return samplerNameSet.contains(s);
+            }
+
+            private String matchName(String... names) {
+                for (var name : names) {
+                    if (samplerNameSet.contains(name)) return name;
+                }
+                return null;
+            }
+
+            @Override
+            public boolean addTextureSampler(TextureBinding binding, boolean isDefault, String... names) {
+                String matchedName = matchName(names);
+                if (matchedName == null) return false;
+                if (found.containsKey(matchedName)) return true;
+                String samplerType = samplerDataSet.get(matchedName);
+                boolean isShadow = samplerType != null && samplerType.endsWith("Shadow");
+                found.put(matchedName, new VkSamplerEntry(
+                        matchedName,
+                        samplerType,
+                        isShadow,
+                        binding.texture(),
+                        binding.image(),
+                        binding.sampler(),
+                        binding.nativeSampler(),
+                        false
+                ));
+                return true;
+            }
+
+            @Override
+            public void addExternalSampler(int texture, String... names) {
+                String matchedName = matchName(names);
+                if (matchedName == null || found.containsKey(matchedName)) return;
+                String samplerType = samplerDataSet.get(matchedName);
+                found.put(matchedName, new VkSamplerEntry(
+                        matchedName,
+                        samplerType,
+                        false,
+                        null,
+                        null,
+                        () -> GlSampler.LINEAR,
+                        null,
+                        "lightmap".equals(matchedName)
+                ));
+            }
+        };
+
+        ImageHolder imageBuilder = new ImageHolder() {
+            @Override
+            public boolean hasImage(String s) {
+                return false;
+            }
+
+            @Override
+            public void addTextureImage(Supplier<GpuTextureView> texture, InternalTextureFormat internalTextureFormat, String s) {
+            }
+
+            @Override
+            public void addImage(Supplier<IrisImage> image, InternalTextureFormat internalTextureFormat, String s) {
+            }
+        };
+
+        ipipe.addGbufferOrShadowSamplers(samplerBuilder, imageBuilder, ipipe::getFlippedAfterPrepare, false, true, true, false, WorldRenderTargets.Phase.OPAQUE);
+
+        if (found.size() != samplerNameSet.size()) {
+            Logger.error("[Voxy/Vulkan] Did not find all requested Iris samplers. Found ["
+                    + String.join(", ", found.keySet()) + "] expected " + samplerNameSet);
+        }
+
+        StringBuilder builder = new StringBuilder();
+        List<VkSamplerEntry> entries = new ArrayList<>(found.size());
+        int i = 0;
+        for (var entry : found.values()) {
+            entries.add(entry);
+            builder.append("layout(set = 0, binding = (BASE_SAMPLER_BINDING_INDEX + ")
+                    .append(i)
+                    .append(")) uniform ")
+                    .append(entry.samplerType())
+                    .append(" ")
+                    .append(entry.name())
+                    .append(";\n");
+            i++;
+        }
+        return new VkImageSet(builder.toString(), entries);
+    }
+
+    private static VkSSBOSet createVkSSBOLayouts(Int2ObjectMap<String> ssbos, ShaderStorageBufferHolder ssboStore) {
+        if (ssboStore == null || ssbos == null || ssbos.isEmpty()) return null;
+        String header = "";
+        if (ssbos.containsKey(-1)) header = ssbos.remove(-1);
+        StringBuilder builder = new StringBuilder(header);
+        builder.append("\n");
+        List<VkSSBOEntry> entries = new ArrayList<>(ssbos.size());
+        int i = 0;
+        for (var entry : ssbos.int2ObjectEntrySet()) {
+            entries.add(new VkSSBOEntry(entry.getIntKey(), i));
+            builder.append("layout(set = 0, binding = (BUFFER_BINDING_INDEX_BASE + ")
+                    .append(i)
+                    .append(")) restrict buffer IrisBufferBinding")
+                    .append(i)
+                    .append(" ")
+                    .append(entry.getValue())
+                    .append(";\n");
+            i++;
+        }
+        return new VkSSBOSet(builder.toString(), entries, ssboStore);
     }
 }

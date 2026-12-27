@@ -69,7 +69,7 @@ public abstract class MixinDefaultChunkRenderer extends ShaderChunkRenderer {
             }
             if (GraphicsBackend.isVulkan()) {
                 var vkRenderer = IVoxyRenderSystemHolder.getNullableVulkan();
-                if (vkRenderer != null && !IrisUtil.irisShaderPackEnabled()) {
+                if (vkRenderer != null) {
                     vkRenderer.captureFrame(matrices.projection(), matrices.modelView(), fogParameters, renderPass.getTarget(), camera.x, camera.y, camera.z);
                 }
                 return;

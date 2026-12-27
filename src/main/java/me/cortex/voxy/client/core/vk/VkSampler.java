@@ -12,7 +12,16 @@ public final class VkSampler implements AutoCloseable {
     private final long handle;
     private boolean closed;
 
-    public VkSampler(VkContext ctx, int minFilter, int magFilter, int mipmapMode, int addressMode) {
+    public VkSampler(
+            VkContext ctx,
+            int minFilter,
+            int magFilter,
+            int mipmapMode,
+            int addressMode,
+            float maxLod,
+            boolean compareEnable,
+            int compareOp
+    ) {
         this.ctx = ctx;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo info = VkSamplerCreateInfo.calloc(stack)
@@ -24,13 +33,19 @@ public final class VkSampler implements AutoCloseable {
                     .addressModeV(addressMode)
                     .addressModeW(addressMode)
                     .minLod(0.0f)
-                    .maxLod(VK10.VK_LOD_CLAMP_NONE)
+                    .maxLod(maxLod)
+                    .compareEnable(compareEnable)
+                    .compareOp(compareOp)
                     .borderColor(VK10.VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK);
 
             LongBuffer pSampler = stack.mallocLong(1);
             VkContext.checkVk(VK10.vkCreateSampler(ctx.device(), info, null, pSampler), "vkCreateSampler");
             this.handle = pSampler.get(0);
         }
+    }
+
+    public VkSampler(VkContext ctx, int minFilter, int magFilter, int mipmapMode, int addressMode) {
+        this(ctx, minFilter, magFilter, mipmapMode, addressMode, VK10.VK_LOD_CLAMP_NONE, false, VK10.VK_COMPARE_OP_LESS_OR_EQUAL);
     }
 
     public static VkSampler createNearestClamp(VkContext ctx) {

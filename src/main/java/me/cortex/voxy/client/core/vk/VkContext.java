@@ -3,6 +3,8 @@ package me.cortex.voxy.client.core.vk;
 import com.mojang.renderpearl.api.commands.GpuFence;
 import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder;
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
+import me.cortex.voxy.client.core.util.IrisUtil;
+import me.cortex.voxy.client.core.vk.render.VkIrisPipeline;
 import me.cortex.voxy.client.mixin.minecraft.vulkan.VulkanCommandEncoderAccessor;
 import me.cortex.voxy.common.Logger;
 import org.jetbrains.annotations.Nullable;
@@ -174,6 +176,9 @@ public final class VkContext {
         this.shuttingDown = true;
         Logger.info("[Voxy/Vulkan] Shutting down VkContext");
         VK10.vkDeviceWaitIdle(this.vkDevice);
+        if (IrisUtil.IRIS_INSTALLED) {
+            VkIrisPipeline.shutdownFallbackImages();
+        }
         this.downloadStream.close();
         this.uploadStream.close();
         this.descriptorAllocator.close();

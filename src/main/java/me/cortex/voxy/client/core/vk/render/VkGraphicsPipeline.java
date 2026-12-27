@@ -40,6 +40,46 @@ public final class VkGraphicsPipeline implements AutoCloseable {
     public record BindingSpec(int binding, int descriptorType, int stageFlags) {
     }
 
+    public record ColorBlendSpec(
+            boolean blendEnable,
+            int srcColor,
+            int dstColor,
+            int srcAlpha,
+            int dstAlpha,
+            int writeMask
+    ) {
+        public static final int ALL_CHANNELS = VK10.VK_COLOR_COMPONENT_R_BIT | VK10.VK_COLOR_COMPONENT_G_BIT
+                | VK10.VK_COLOR_COMPONENT_B_BIT | VK10.VK_COLOR_COMPONENT_A_BIT;
+
+        public static ColorBlendSpec disabled(boolean write) {
+            return new ColorBlendSpec(false, VK10.VK_BLEND_FACTOR_ONE, VK10.VK_BLEND_FACTOR_ZERO,
+                    VK10.VK_BLEND_FACTOR_ONE, VK10.VK_BLEND_FACTOR_ZERO, write ? ALL_CHANNELS : 0);
+        }
+
+        public static ColorBlendSpec alphaBlend() {
+            return new ColorBlendSpec(true,
+                    VK10.VK_BLEND_FACTOR_SRC_ALPHA, VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                    VK10.VK_BLEND_FACTOR_ONE, VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                    ALL_CHANNELS);
+        }
+    }
+
+    public record StencilSpec(
+            boolean enable,
+            int compareOp,
+            int failOp,
+            int passOp,
+            int depthFailOp,
+            int compareMask,
+            int writeMask,
+            int reference
+    ) {
+        public static final StencilSpec OFF = new StencilSpec(
+                false, VK10.VK_COMPARE_OP_ALWAYS, VK10.VK_STENCIL_OP_KEEP, VK10.VK_STENCIL_OP_KEEP,
+                VK10.VK_STENCIL_OP_KEEP, 0xFF, 0xFF, 0
+        );
+    }
+
     private final VkContext ctx;
     private final long descriptorSetLayout;
     private final long pipelineLayout;
@@ -62,9 +102,8 @@ public final class VkGraphicsPipeline implements AutoCloseable {
             boolean depthTest,
             boolean depthWrite,
             int depthCompareOp,
-            boolean blendEnable,
-            boolean colorWrite,
-            boolean hasColorAttachment
+            StencilSpec stencil,
+            List<ColorBlendSpec> colorAttachments
     ) {
         this.ctx = ctx;
         this.pushConstantSize = pushConstantSize;
@@ -141,25 +180,41 @@ public final class VkGraphicsPipeline implements AutoCloseable {
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                     .depthTestEnable(depthTest)
                     .depthWriteEnable(depthWrite)
-                    .depthCompareOp(depthCompareOp);
+                    .depthCompareOp(depthCompareOp)
+                    .stencilTestEnable(stencil.enable());
+            if (stencil.enable()) {
+                depthStencil.front()
+                        .failOp(stencil.failOp())
+                        .passOp(stencil.passOp())
+                        .depthFailOp(stencil.depthFailOp())
+                        .compareOp(stencil.compareOp())
+                        .compareMask(stencil.compareMask())
+                        .writeMask(stencil.writeMask())
+                        .reference(stencil.reference());
+                depthStencil.back()
+                        .failOp(stencil.failOp())
+                        .passOp(stencil.passOp())
+                        .depthFailOp(stencil.depthFailOp())
+                        .compareOp(stencil.compareOp())
+                        .compareMask(stencil.compareMask())
+                        .writeMask(stencil.writeMask())
+                        .reference(stencil.reference());
+            }
 
             VkPipelineColorBlendStateCreateInfo colorBlend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
-            if (hasColorAttachment) {
-                VkPipelineColorBlendAttachmentState.Buffer colorBlendAtt = VkPipelineColorBlendAttachmentState.calloc(1, stack);
-                colorBlendAtt.get(0)
-                        .colorWriteMask(colorWrite
-                                ? (VK10.VK_COLOR_COMPONENT_R_BIT | VK10.VK_COLOR_COMPONENT_G_BIT
-                                   | VK10.VK_COLOR_COMPONENT_B_BIT | VK10.VK_COLOR_COMPONENT_A_BIT)
-                                : 0)
-                        .blendEnable(blendEnable);
-                if (blendEnable) {
-                    colorBlendAtt.get(0)
-                            .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
-                            .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+            if (!colorAttachments.isEmpty()) {
+                VkPipelineColorBlendAttachmentState.Buffer colorBlendAtt = VkPipelineColorBlendAttachmentState.calloc(colorAttachments.size(), stack);
+                for (int i = 0; i < colorAttachments.size(); i++) {
+                    ColorBlendSpec spec = colorAttachments.get(i);
+                    colorBlendAtt.get(i)
+                            .colorWriteMask(spec.writeMask())
+                            .blendEnable(spec.blendEnable())
+                            .srcColorBlendFactor(spec.srcColor())
+                            .dstColorBlendFactor(spec.dstColor())
                             .colorBlendOp(VK10.VK_BLEND_OP_ADD)
-                            .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
-                            .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                            .srcAlphaBlendFactor(spec.srcAlpha())
+                            .dstAlphaBlendFactor(spec.dstAlpha())
                             .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
                 }
                 colorBlend.pAttachments(colorBlendAtt);
@@ -235,9 +290,11 @@ public final class VkGraphicsPipeline implements AutoCloseable {
         private boolean depthTest = true;
         private boolean depthWrite = true;
         private int depthCompareOp = VK10.VK_COMPARE_OP_GREATER_OR_EQUAL;
+        private StencilSpec stencil = StencilSpec.OFF;
         private boolean blendEnable = false;
         private boolean colorWrite = true;
         private boolean hasColorAttachment = true;
+        private List<ColorBlendSpec> customColorAttachments = null;
 
         private Builder(VkContext ctx, String name, String vertSource, String fragSource, long renderPass) {
             this.ctx = ctx;
@@ -262,6 +319,12 @@ public final class VkGraphicsPipeline implements AutoCloseable {
             return this;
         }
 
+        public Builder pushConstants(int size, int stages) {
+            this.pushConstantSize = size;
+            this.pushConstantStages = stages;
+            return this;
+        }
+
         public Builder cullMode(int mode) {
             this.cullMode = mode;
             return this;
@@ -279,6 +342,11 @@ public final class VkGraphicsPipeline implements AutoCloseable {
             return this;
         }
 
+        public Builder stencil(StencilSpec spec) {
+            this.stencil = spec;
+            return this;
+        }
+
         public Builder blend(boolean enable) {
             this.blendEnable = enable;
             return this;
@@ -289,19 +357,36 @@ public final class VkGraphicsPipeline implements AutoCloseable {
             return this;
         }
 
+        public Builder colorAttachments(List<ColorBlendSpec> attachments) {
+            this.customColorAttachments = attachments;
+            this.hasColorAttachment = !attachments.isEmpty();
+            return this;
+        }
+
         public Builder depthOnly() {
             this.hasColorAttachment = false;
             this.colorWrite = false;
             this.blendEnable = false;
+            this.customColorAttachments = List.of();
             return this;
         }
 
         public VkGraphicsPipeline build() {
+            List<ColorBlendSpec> atts;
+            if (this.customColorAttachments != null) {
+                atts = this.customColorAttachments;
+            } else if (!this.hasColorAttachment) {
+                atts = List.of();
+            } else if (this.blendEnable) {
+                atts = List.of(ColorBlendSpec.alphaBlend());
+            } else {
+                atts = List.of(ColorBlendSpec.disabled(this.colorWrite));
+            }
             return new VkGraphicsPipeline(
                     this.ctx, this.name, this.vertSource, this.fragSource, this.renderPass,
                     this.bindings, this.pushConstantSize, this.pushConstantStages,
                     this.cullMode, this.frontFace, this.depthTest, this.depthWrite, this.depthCompareOp,
-                    this.blendEnable, this.colorWrite, this.hasColorAttachment
+                    this.stencil, atts
             );
         }
     }
@@ -331,6 +416,16 @@ public final class VkGraphicsPipeline implements AutoCloseable {
 
         public Binder storageBuffer(int binding, VkBuffer buf) {
             this.bufs.add(new BufBind(binding, VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, buf.handle(), 0L, VK10.VK_WHOLE_SIZE));
+            return this;
+        }
+
+        public Binder storageBuffer(int binding, long vkBufferHandle, long offset, long range) {
+            this.bufs.add(new BufBind(binding, VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, vkBufferHandle, offset, range));
+            return this;
+        }
+
+        public Binder pushConstants(ByteBuffer data) {
+            this.pushData = data;
             return this;
         }
 

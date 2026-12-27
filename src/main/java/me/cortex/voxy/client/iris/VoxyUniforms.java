@@ -1,9 +1,9 @@
 package me.cortex.voxy.client.iris;
 
 import me.cortex.voxy.client.config.VoxyConfig;
+import me.cortex.voxy.client.core.GraphicsBackend;
 import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
 import me.cortex.voxy.client.core.RenderProperties;
-import me.cortex.voxy.client.core.VoxyRenderSystem;
 import net.irisshaders.iris.gl.uniform.UniformHolder;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -17,6 +17,11 @@ public class VoxyUniforms {
     //TODO: fix this so that it directly capturesthe render system? (or atleast the holder?)
 
     public static Matrix4f getViewProjection() {
+        if (GraphicsBackend.isVulkan()) {
+            var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+            if (vk == null) return new Matrix4f();
+            return conditionallyReverseRevZ(vk.getProperties(), new Matrix4f(vk.getIrisViewProjection()));
+        }
         var vrs = IVoxyRenderSystemHolder.getNullable();
         if (vrs == null) {
             return new Matrix4f();
@@ -26,6 +31,11 @@ public class VoxyUniforms {
     }
 
     public static Matrix4f getModelView() {
+        if (GraphicsBackend.isVulkan()) {
+            var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+            if (vk == null) return new Matrix4f();
+            return new Matrix4f(vk.getIrisModelView());
+        }
         var vrs = IVoxyRenderSystemHolder.getNullable();
         if (vrs == null) {
             return new Matrix4f();
@@ -34,6 +44,11 @@ public class VoxyUniforms {
     }
 
     public static Matrix4f getProjection() {
+        if (GraphicsBackend.isVulkan()) {
+            var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+            if (vk == null) return new Matrix4f();
+            return conditionallyReverseRevZ(vk.getProperties(), new Matrix4f(vk.getIrisProjection()));
+        }
         var vrs = IVoxyRenderSystemHolder.getNullable();
         if (vrs == null) {
             return new Matrix4f();
@@ -65,6 +80,10 @@ public class VoxyUniforms {
         uniforms
                 .uniform1i(PER_FRAME, "vxRenderDistance", ()->Math.round(VoxyConfig.CONFIG.sectionRenderDistance*32))//In chunks
                 .uniform1f(PER_FRAME, "vxFarPlane", ()->{
+                    if (GraphicsBackend.isVulkan()) {
+                        var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+                        return vk == null ? 16.0f : vk.getIrisFarPlane();
+                    }
                     var vrs = IVoxyRenderSystemHolder.getNullable();
                     if (vrs == null) {
                         return 16.0f;
@@ -76,6 +95,10 @@ public class VoxyUniforms {
                     return view.farPlane;
                 })
                 .uniform1f(PER_FRAME, "vxNearPlane", ()->{
+                    if (GraphicsBackend.isVulkan()) {
+                        var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+                        return vk == null ? 3000.0f : vk.getIrisNearPlane();
+                    }
                     var vrs = IVoxyRenderSystemHolder.getNullable();
                     if (vrs == null) {
                         return 3000.0f;

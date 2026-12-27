@@ -13,6 +13,8 @@
 layout(location = 0) flat out uint outId;
 layout(location = 1) flat out uint outValue;
 
+vec2 taaShift();
+
 void main() {
     uint sid = indirectLookup[gl_InstanceIndex];
     SectionMeta section = sectionData[sid];
@@ -29,6 +31,7 @@ void main() {
     offset += vec3(gl_VertexIndex & 1, (gl_VertexIndex >> 2) & 1, (gl_VertexIndex >> 1) & 1) * (vec3(size) + 2.0 * EXPANSION);
 
     gl_Position = MVP * vec4(vec3(pos) + offset * float(1u << detail), 1.0);
+    gl_Position.xy += taaShift() * gl_Position.w;
     gl_Position.z += (CLOSER_SIGN * 0.000001) * gl_Position.w;
 
     outId = sid;
@@ -36,3 +39,7 @@ void main() {
     bool wasVisibleLastFrame = previous == (frameId - 1u);
     outValue = (frameId & 0x7fffffffu) | (uint(wasVisibleLastFrame) << 31u);
 }
+
+#ifndef TAA_PATCH
+vec2 taaShift() { return vec2(0.0); }
+#endif

@@ -1,10 +1,12 @@
 package me.cortex.voxy.client.core.vk.render;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanConst;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import me.cortex.voxy.client.VoxyClient;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.NormalRenderPipeline;
 import me.cortex.voxy.client.core.RenderProperties;
@@ -13,6 +15,7 @@ import me.cortex.voxy.client.core.model.ModelBakerySubsystem;
 import me.cortex.voxy.client.core.rendering.RenderDistanceTracker;
 import me.cortex.voxy.client.core.rendering.building.RenderGenerationService;
 import me.cortex.voxy.client.core.rendering.hierachical.AsyncNodeManager;
+import me.cortex.voxy.client.core.util.IrisUtil;
 import me.cortex.voxy.client.core.vk.VkBuffer;
 import me.cortex.voxy.client.core.vk.VkComputePipeline;
 import me.cortex.voxy.client.core.vk.VkContext;
@@ -25,12 +28,16 @@ import me.cortex.voxy.client.core.vk.compute.VkHierarchicalTraverser;
 import me.cortex.voxy.client.core.vk.compute.VkMdicCompute;
 import me.cortex.voxy.client.core.vk.compute.VkNodeCleaner;
 import me.cortex.voxy.client.core.vk.compute.VkShaderSource;
+import me.cortex.voxy.client.iris.IrisVoxyRenderPipelineData;
+import me.cortex.voxy.client.mixin.iris.IrisRenderingPipelineAccessor;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.common.thread.ServiceManager;
 import me.cortex.voxy.common.util.MemoryBuffer;
 import me.cortex.voxy.common.world.WorldEngine;
 import me.cortex.voxy.commonImpl.VoxyCommon;
 import net.caffeinemc.mods.sodium.client.util.FogParameters;
+import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
+import net.irisshaders.iris.shaderpack.materialmap.WorldRenderingSettings;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.util.Mth;
@@ -174,6 +181,17 @@ public final class VkVoxyRenderSystem {
     private int frameId = 1;
     private int renderedFrameCounter = 0;
     private volatile boolean shutDown = false;
+
+    // Iris 1.12.4 Vulkan shaderpack integration (Marco 4)
+    private @Nullable VkIrisPipeline irisPipeline;
+    private @Nullable IrisVoxyRenderPipelineData activeIrisData;
+    private @Nullable IrisUtil.CapturedViewportParameters irisViewportParams;
+    private final Matrix4f irisProjection = new Matrix4f();
+    private final Matrix4f irisModelView = new Matrix4f();
+    private final Matrix4f irisViewProjection = new Matrix4f();
+    private float irisNearPlane = 16.0f;
+    private float irisFarPlane = 3000.0f * 16.0f;
+    private int irisRenderedFrames = 0;
 
     public VkVoxyRenderSystem(WorldEngine world, ServiceManager sm) {
         world.acquireRef();
@@ -353,6 +371,10 @@ public final class VkVoxyRenderSystem {
 
             this.nodeManager.setTLNAddRemoveCallbacks(this::addTLN, this::remTLN);
 
+            if (IrisUtil.irisShaderPackEnabled()) {
+                applyIrisBlockStateMapping();
+            }
+
             world.setDirtyCallback(this.nodeManager::worldEvent);
             Arrays.stream(world.getMapper().getBiomeEntries()).forEach(this.modelService::addBiome);
             world.getMapper().setBiomeCallback(this.modelService::addBiome);
@@ -418,6 +440,369 @@ public final class VkVoxyRenderSystem {
             this.topNode2Idx.put(movedNode, idx);
         }
         this.topNodesDirty = true;
+    }
+
+    public RenderProperties getProperties() {
+        return this.properties;
+    }
+
+    public Matrix4f getIrisProjection() {
+        return this.irisProjection;
+    }
+
+    public Matrix4f getIrisModelView() {
+        return this.irisModelView;
+    }
+
+    public Matrix4f getIrisViewProjection() {
+        return this.irisViewProjection;
+    }
+
+    public float getIrisNearPlane() {
+        return this.irisNearPlane;
+    }
+
+    public float getIrisFarPlane() {
+        return this.irisFarPlane;
+    }
+
+    public long getIrisOpaqueDepthView() {
+        return this.irisPipeline != null ? this.irisPipeline.opaqueDepthSampleView() : 0L;
+    }
+
+    public long getIrisTranslucentDepthView() {
+        return this.irisPipeline != null ? this.irisPipeline.translucentDepthSampleView() : 0L;
+    }
+
+    private void applyIrisBlockStateMapping() {
+        this.modelService.factory.setCustomBlockStateMapping(WorldRenderingSettings.INSTANCE.getBlockStateIds());
+    }
+
+    public void setupIrisViewport(IrisUtil.CapturedViewportParameters params, @Nullable IrisVoxyRenderPipelineData pipeData) {
+        if (this.shutDown || params == null) {
+            return;
+        }
+        this.irisViewportParams = params;
+        float far = 3000.0f * 16.0f;
+        if (pipeData != null && pipeData.useDynamicFarPlane) {
+            far = (VoxyConfig.CONFIG.sectionRenderDistance * 32.0f + 2.0f) * (float) Math.sqrt(3.0) * 16.0f;
+        }
+        float near = VoxyRenderSystem.getVanillaRenderDistance() <= 32.0f ? 8.0f : 16.0f;
+        if (VoxyClient.disableSodiumChunkRender()) {
+            near = 0.1f;
+        }
+        Matrix4f voxyProj = computeVoxyProjection(params.matrices().projection(), near, far);
+        this.irisNearPlane = near;
+        this.irisFarPlane = far;
+        this.irisProjection.set(voxyProj);
+        this.irisModelView.set(params.matrices().modelView());
+        this.irisViewProjection.set(voxyProj).mul(params.matrices().modelView());
+    }
+
+    public void renderIrisFrame(IrisRenderingPipeline ipipe, IrisVoxyRenderPipelineData pipeData) {
+        IrisUtil.CapturedViewportParameters vpParams = this.irisViewportParams;
+        CapturedFrame fallbackFrame = this.capturedFrame;
+        this.irisViewportParams = null;
+        this.capturedFrame = null;
+        IrisUtil.USED_IRIS_VIEWPORT = false;
+
+        if (this.shutDown || pipeData == null) {
+            return;
+        }
+        if (this.ctx.isInRenderPass()) {
+            Logger.warn("[Voxy/Vulkan/Iris] Skipping Iris LOD frame: still inside an active VulkanRenderPass");
+            return;
+        }
+        if (vpParams == null && fallbackFrame == null) {
+            return;
+        }
+
+        // Recreate VkIrisPipeline whenever shaderpack reloads or changes
+        if (this.activeIrisData != pipeData || this.irisPipeline == null) {
+            if (this.irisPipeline != null) {
+                this.irisPipeline.close();
+                this.irisPipeline = null;
+            }
+            this.activeIrisData = null;
+            try {
+                applyIrisBlockStateMapping();
+                this.irisPipeline = new VkIrisPipeline(this.ctx, this.properties, pipeData);
+                this.activeIrisData = pipeData;
+                this.hasPreviousDraws = false;
+                this.prevSectionCount = 0;
+            } catch (Exception e) {
+                Logger.error("[Voxy/Vulkan/Iris] Failed to create VkIrisPipeline, disabling Iris shaders", e);
+                IrisUtil.disableIrisShaders();
+                return;
+            }
+        }
+
+        GpuTexture irisDepthTex = ((IrisRenderingPipelineAccessor) ipipe).getRenderTargets().getDepthTexture();
+        if (!(irisDepthTex instanceof VulkanGpuTexture vkIrisDepthTex)) {
+            return;
+        }
+        VulkanGpuTextureView[] opaqueTargets = pipeData.resolveVkOpaqueDrawTargets();
+        VulkanGpuTextureView[] translucentTargets = pipeData.resolveVkTranslucentDrawTargets();
+        if (opaqueTargets == null || opaqueTargets.length == 0 || translucentTargets == null || translucentTargets.length == 0) {
+            return;
+        }
+
+        int srcWidth = vkIrisDepthTex.getWidth(0);
+        int srcHeight = vkIrisDepthTex.getHeight(0);
+        int width = vpParams != null ? vpParams.width() : fallbackFrame.target().width;
+        int height = vpParams != null ? vpParams.height() : fallbackFrame.target().height;
+        if (pipeData.resolutionScale != null && pipeData.resolutionScale.length >= 2) {
+            width = Math.max(1, (int) (width * pipeData.resolutionScale[0]));
+            height = Math.max(1, (int) (height * pipeData.resolutionScale[1]));
+        }
+        width = Math.min(width, opaqueTargets[0].getWidth(0));
+        height = Math.min(height, opaqueTargets[0].getHeight(0));
+        if (width <= 0 || height <= 0 || srcWidth <= 0 || srcHeight <= 0) {
+            return;
+        }
+
+        Matrix4fc vanillaProj = vpParams != null ? vpParams.matrices().projection() : fallbackFrame.vanillaProjection();
+        Matrix4fc modelView = vpParams != null ? vpParams.matrices().modelView() : fallbackFrame.modelView();
+        double camX = vpParams != null ? vpParams.x() : fallbackFrame.cameraX();
+        double camY = vpParams != null ? vpParams.y() : fallbackFrame.cameraY();
+        double camZ = vpParams != null ? vpParams.z() : fallbackFrame.cameraZ();
+
+        if (VoxyCommon.IS_MINE_IN_ABYSS) {
+            int sector = (((int) Math.floor(camX) >> 4) + 512) >> 10;
+            camX -= sector << 14;
+            camY += (16 + (256 - 32 - sector * 30)) * 16;
+        }
+
+        // Keep Iris projection synchronized even if setupIrisViewport wasn't triggered on first frame
+        float far = pipeData.useDynamicFarPlane
+                ? (VoxyConfig.CONFIG.sectionRenderDistance * 32.0f + 2.0f) * (float) Math.sqrt(3.0) * 16.0f
+                : 3000.0f * 16.0f;
+        float near = VoxyRenderSystem.getVanillaRenderDistance() <= 32.0f ? 8.0f : 16.0f;
+        if (VoxyClient.disableSodiumChunkRender()) {
+            near = 0.1f;
+        }
+        Matrix4f voxyProj = computeVoxyProjection(vanillaProj, near, far);
+        Matrix4f voxyMVP = new Matrix4f(voxyProj).mul(modelView);
+        Matrix4f vanillaMVP = new Matrix4f(vanillaProj).mul(modelView);
+        this.irisNearPlane = near;
+        this.irisFarPlane = far;
+        this.irisProjection.set(voxyProj);
+        this.irisModelView.set(modelView);
+        this.irisViewProjection.set(voxyMVP);
+
+        int sx = Mth.floor(camX) >> 5;
+        int sy = Mth.floor(camY) >> 5;
+        int sz = Mth.floor(camZ) >> 5;
+        Vector3i section = new Vector3i(sx, sy, sz);
+        Vector3f innerTrans = new Vector3f(
+                (float) (camX - (sx << 5)),
+                (float) (camY - (sy << 5)),
+                (float) (camZ - (sz << 5))
+        );
+
+        // Advance frame counter & tick async streams / CPU trackers
+        this.frameId = (this.frameId + (this.hasPreviousDraws ? 1 : 2)) & 0x7FFFFFFF;
+        if (this.frameId <= 1) this.frameId = 2;
+
+        this.ctx.tick();
+        this.renderDistanceTracker.setCenterAndProcess(camX, camZ);
+        this.modelService.tick();
+
+        VkCommandBuffer cmd = this.ctx.commandBuffer();
+        VkModelStore vkModelStore = this.modelService.getStore().vkStore();
+        cmd = vkModelStore.flushAtlasUploads(cmd);
+
+        boolean resized = this.irisPipeline.ensureDepthTargets(width, height);
+        if (resized) {
+            this.hasPreviousDraws = false;
+            this.frameId = (this.frameId + 2) & 0x7FFFFFFF;
+            if (this.frameId <= 1) this.frameId = 2;
+        }
+
+        // Upload both MDIC UBO and Iris shaderpack UBO before Pass 1
+        uploadMdicUniform(voxyMVP, section, innerTrans);
+        this.irisPipeline.uploadShaderpackUniforms();
+        cmd = this.ctx.commandBuffer();
+        this.ctx.uploadStream().commit(cmd, false);
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR
+        );
+
+        // Execute any deferred Iris target clears before writing into colortex*
+        this.irisPipeline.flushIrisDeferredClears();
+        cmd = this.ctx.commandBuffer();
+
+        long depthSampleView = getOrCreateDepthSampleView(vkIrisDepthTex);
+        VkSync.imageBarrier(
+                cmd,
+                vkIrisDepthTex.vkImage(),
+                VulkanConst.formatAspectMask(vkIrisDepthTex.getFormat()),
+                0, 1, 0, 1,
+                VK10.VK_IMAGE_LAYOUT_GENERAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
+        );
+
+        long lightmapView = ((VulkanGpuTextureView) Minecraft.getInstance().gameRenderer.levelLightmap()).vkImageView();
+        float scaleX = pipeData.useViewportDims ? ((float) width / srcWidth) : 1.0f;
+        float scaleY = pipeData.useViewportDims ? ((float) height / srcHeight) : 1.0f;
+
+        // 1. Opaque Pass 1: mask vanilla depth/stencil + draw previous-frame opaque LODs directly into Iris MRT
+        this.irisPipeline.beginOpaquePass1(
+                cmd, opaqueTargets, depthSampleView, this.nearestSampler, scaleX, scaleY,
+                this.hasPreviousDraws, this.prevSectionCount,
+                this.sharedIndexBuffer, this.mdicUniformBuffer, this.geometryData.getGeometryBuffer(),
+                vkModelStore, this.positionScratchBuffer, this.drawCmdBuffer, this.drawCountBuffer,
+                lightmapView, width, height
+        );
+
+        // 2. Build Hi-Z pyramid from vxDepthTexOpaque (contains vanilla + Pass 1 LOD depths)
+        this.hiZBuffer.buildFromDepthView(cmd, this.irisPipeline.opaqueDepthSampleView(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, width, height);
+
+        // Apply async node/geometry updates AFTER Pass 1 finishes reading previous-frame geometry
+        cmd = this.nodeManager.tickVulkan(this.ctx, cmd, this.bufferOps, this.nodeCleaner, this.nodeBuffer, this.renderTracker, this.frameId);
+
+        int currentSections = 0;
+        if (this.topNodeCount > 0) {
+            if (this.topNodesDirty) {
+                long bytes = (long) this.topNodeCount * 4L;
+                long dst = this.ctx.uploadStream().upload(this.topNodeIds, 0L, bytes);
+                for (int i = 0; i < this.topNodeCount; i++) {
+                    MemoryUtil.memPutInt(dst + i * 4L, this.idx2TopNode[i]);
+                }
+                this.topNodesDirty = false;
+            }
+
+            uploadTraversalUniform(voxyMVP, section, innerTrans, width, height);
+            uploadQueueMeta();
+            cmd = this.ctx.commandBuffer();
+            this.renderQueue.cmdFill(cmd, 0L, 4L, 0);
+            this.ctx.uploadStream().commit(cmd, true);
+
+            this.traverser.dispatchAllLevels(
+                    cmd,
+                    this.hiZBuffer.fullView(),
+                    this.hiZBuffer.sampler(),
+                    this.travUniformBuffer,
+                    this.requestQueue,
+                    this.renderQueue,
+                    this.nodeBuffer,
+                    this.queueMetaBuffer,
+                    this.topNodeIds,
+                    this.scratchQueueA,
+                    this.scratchQueueB,
+                    this.renderTracker
+            );
+
+            VkSync.computeWriteToTransferRead(cmd);
+            this.ctx.downloadStream().download(cmd, this.requestQueue, 0L, this.requestQueue.size(), this::handleRequestReadback);
+            VkSync.memoryBarrier(
+                    cmd,
+                    KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+                    KHRSynchronization2.VK_ACCESS_2_TRANSFER_READ_BIT_KHR,
+                    KHRSynchronization2.VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR,
+                    KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+            );
+            this.requestQueue.cmdFill(cmd, 0L, 4L, 0);
+
+            VkSync.computeWriteToComputeReadWrite(cmd);
+            this.mdicCompute.dispatchPrep(cmd, this.mdicUniformBuffer, this.drawCountBuffer, this.renderQueue);
+
+            if (this.irisPipeline.hasHardwareCull()) {
+                this.irisPipeline.runHardwareCull(
+                        cmd, this.sharedIndexBuffer, this.mdicUniformBuffer,
+                        this.geometryData.getMetadataBuffer(), this.mdicVisibilityBuffer,
+                        this.renderQueue, this.drawCountBuffer, width, height
+                );
+                VkSync.memoryBarrier(
+                        cmd,
+                        KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
+                        KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR,
+                        KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+                        KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR
+                                | KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR
+                );
+            } else {
+                this.irisPipeline.transitionDepthOpaqueBackToAttachment(cmd);
+                this.markVisiblePipe.beginDispatch(cmd)
+                        .uniformBuffer(0, this.mdicUniformBuffer, 0L, VK10.VK_WHOLE_SIZE)
+                        .storageBuffer(1, this.renderQueue)
+                        .storageBuffer(2, this.mdicVisibilityBuffer)
+                        .dispatchIndirect(this.drawCountBuffer, 0L);
+                VkSync.computeWriteToComputeReadWrite(cmd);
+            }
+
+            this.mdicCompute.dispatchCmdGenAndTranslucents(
+                    cmd,
+                    this.mdicUniformBuffer,
+                    this.drawCmdBuffer,
+                    this.drawCountBuffer,
+                    this.geometryData.getMetadataBuffer(),
+                    this.mdicVisibilityBuffer,
+                    this.renderQueue,
+                    this.positionScratchBuffer,
+                    this.translucentDistBuffer
+            );
+            VkSync.computeWriteToIndirectAndGraphicsRead(cmd);
+
+            currentSections = this.geometryData.getSectionCount();
+            this.hasPreviousDraws = currentSections > 0;
+            this.prevSectionCount = currentSections;
+        } else {
+            this.irisPipeline.transitionDepthOpaqueBackToAttachment(cmd);
+            this.hasPreviousDraws = false;
+            this.prevSectionCount = 0;
+        }
+
+        // 3. Opaque Pass 2 + shaderDepthHackFix + copy depthOpaque -> depthTrans (depthOpaque left in GENERAL)
+        this.irisPipeline.runOpaquePass2AndCopyDepth(
+                cmd, currentSections, this.sharedIndexBuffer, this.mdicUniformBuffer,
+                this.geometryData.getGeometryBuffer(), vkModelStore, this.positionScratchBuffer,
+                this.drawCmdBuffer, this.drawCountBuffer, lightmapView, width, height
+        );
+
+        // 4. Translucent Pass into Iris translucentDrawBuffers + depthTrans (depthTrans left in GENERAL)
+        this.irisPipeline.runTranslucentPass(
+                cmd, translucentTargets, currentSections, this.sharedIndexBuffer, this.mdicUniformBuffer,
+                this.geometryData.getGeometryBuffer(), vkModelStore, this.positionScratchBuffer,
+                this.drawCmdBuffer, this.drawCountBuffer, lightmapView, width, height
+        );
+
+        // 5. Optional vanilla depth reprojection (when excludeLodsFromVanillaDepth == false)
+        this.irisPipeline.runOptionalVanillaDepthReprojection(
+                cmd, irisDepthTex, this.nearestSampler, voxyMVP, vanillaMVP, srcWidth, srcHeight
+        );
+
+        // 6. Full barrier so Iris deferred/composite/copyPreTranslucentDepth see all color and depth outputs
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_MEMORY_WRITE_BIT_KHR
+        );
+
+        this.renderedFrameCounter++;
+        if (++this.irisRenderedFrames == 1) {
+            Logger.info("[Voxy/Vulkan/Iris] First Vulkan Iris LOD frame submitted cleanly (" + width + "x" + height
+                    + ", opaqueMRT=" + opaqueTargets.length + ", transMRT=" + translucentTargets.length
+                    + ", topNodes=" + this.topNodeCount + ", sections=" + currentSections + ")");
+        }
     }
 
     /**
@@ -1550,9 +1935,11 @@ public final class VkVoxyRenderSystem {
     }
 
     public void addDebugInfo(List<String> debug) {
-        debug.add("Voxy Backend: Vulkan 1.2 (Marco 3)");
+        debug.add(this.irisPipeline != null ? "Voxy Backend: Vulkan 1.2 + Iris (Marco 4)" : "Voxy Backend: Vulkan 1.2");
         debug.add("VK TLN/Sec/Frames: " + this.topNodeCount + " / " + this.geometryData.getSectionCount() + " / " + this.renderedFrameCounter);
-        this.ssao.addDebugInfo(debug);
+        if (this.irisPipeline == null) {
+            this.ssao.addDebugInfo(debug);
+        }
         this.modelService.addDebugData(debug);
         this.nodeManager.addDebug(debug);
         this.renderGen.addDebugData(debug);
@@ -1569,6 +1956,12 @@ public final class VkVoxyRenderSystem {
         this.renderGen.shutdown();
         this.nodeManager.stop();
         this.modelService.shutdown();
+
+        if (this.irisPipeline != null) {
+            this.irisPipeline.close();
+            this.irisPipeline = null;
+            this.activeIrisData = null;
+        }
 
         destroyCompositePipelineAndPass();
         destroyLodTargets();

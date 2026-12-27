@@ -1,5 +1,8 @@
 package me.cortex.voxy.client.iris;
 
+import me.cortex.voxy.client.core.GraphicsBackend;
+import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
+import me.cortex.voxy.client.core.vk.render.VkIrisPipeline;
 import net.irisshaders.iris.backend.IrisImage;
 import net.irisshaders.iris.gl.sampler.GlSampler;
 import net.irisshaders.iris.gl.sampler.SamplerHolder;
@@ -7,10 +10,10 @@ import net.irisshaders.iris.gl.texture.TextureType;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 
 import java.nio.ByteBuffer;
-import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 
 public class VoxySamplers {
-    private static IrisImage wrapDynamicGlTexture(IntSupplier idSupplier) {
+    private static IrisImage wrapDynamicView(LongSupplier viewSupplier) {
         return new IrisImage() {
             @Override
             public TextureType getType() {
@@ -34,7 +37,7 @@ public class VoxySamplers {
 
             @Override
             public long getView() {
-                return idSupplier.getAsInt();
+                return viewSupplier.getAsLong();
             }
 
             @Override
@@ -57,23 +60,40 @@ public class VoxySamplers {
             String[] opaqueNames = new String[]{"vxDepthTexOpaque"};
             String[] translucentNames = new String[]{"vxDepthTexTrans"};
 
-            IrisImage opaqueDepthImage = wrapDynamicGlTexture(() -> {
-                var pipeData = ((IGetIrisVoxyPipelineData)pipeline).voxy$getPipelineData();
-                if (pipeData == null || pipeData.thePipeline == null) {
-                    return 0;
-                }
-                var dt = pipeData.thePipeline.fb.getDepthTex();
-                return dt == null ? 0 : dt.id;
-            });
+            IrisImage opaqueDepthImage;
+            IrisImage translucentDepthImage;
 
-            IrisImage translucentDepthImage = wrapDynamicGlTexture(() -> {
-                var pipeData = ((IGetIrisVoxyPipelineData)pipeline).voxy$getPipelineData();
-                if (pipeData == null || pipeData.thePipeline == null) {
-                    return 0;
-                }
-                var dt = pipeData.thePipeline.fbTranslucent.getDepthTex();
-                return dt == null ? 0 : dt.id;
-            });
+            if (GraphicsBackend.isVulkan()) {
+                opaqueDepthImage = wrapDynamicView(() -> {
+                    var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+                    long view = vk != null ? vk.getIrisOpaqueDepthView() : 0L;
+                    return view != 0L ? view : VkIrisPipeline.getFallbackDepthView();
+                });
+
+                translucentDepthImage = wrapDynamicView(() -> {
+                    var vk = IVoxyRenderSystemHolder.getNullableVulkan();
+                    long view = vk != null ? vk.getIrisTranslucentDepthView() : 0L;
+                    return view != 0L ? view : VkIrisPipeline.getFallbackDepthView();
+                });
+            } else {
+                opaqueDepthImage = wrapDynamicView(() -> {
+                    var pipeData = ((IGetIrisVoxyPipelineData)pipeline).voxy$getPipelineData();
+                    if (pipeData == null || pipeData.thePipeline == null) {
+                        return 0L;
+                    }
+                    var dt = pipeData.thePipeline.fb.getDepthTex();
+                    return dt == null ? 0L : dt.id;
+                });
+
+                translucentDepthImage = wrapDynamicView(() -> {
+                    var pipeData = ((IGetIrisVoxyPipelineData)pipeline).voxy$getPipelineData();
+                    if (pipeData == null || pipeData.thePipeline == null) {
+                        return 0L;
+                    }
+                    var dt = pipeData.thePipeline.fbTranslucent.getDepthTex();
+                    return dt == null ? 0L : dt.id;
+                });
+            }
 
             samplers.addTextureSampler(
                     new SamplerHolder.TextureBinding("vxDepthTexOpaque", null, () -> GlSampler.NEAREST, null, () -> opaqueDepthImage),

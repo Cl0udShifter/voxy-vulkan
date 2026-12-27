@@ -284,6 +284,10 @@ public class IrisShaderPatch {
         return this.patchData.useDynamicFarPlane;
     }
 
+    public Int2ObjectMap<BlendState> getBlending() {
+        return this.patchData.blending;
+    }
+
     public Runnable createBlendSetup() {
         if (this.patchData.blending == null || this.patchData.blending.isEmpty()) {
             return ()->{};//No blending change
