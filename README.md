@@ -15,7 +15,8 @@ Voxy is a Level-of-Detail (LoD) mod that extends your view distance far beyond n
 ## Requirements
 
 - **Minecraft**: Java Edition `26.4` (Fabric Loader)
-- **Java**: 21 or newer
+- **Java**: 25 or newer (standard for Minecraft 26.4)
+- **Operating System**: Windows or Linux (a single `.jar` works on both)
 - **Graphics**: A GPU and driver supporting Vulkan 1.2
 - **Required mod**: Sodium `0.9.4` (for Minecraft 26.4)
 - **Optional mods**:
@@ -24,19 +25,12 @@ Voxy is a Level-of-Detail (LoD) mod that extends your view distance far beyond n
 
 ## Installation
 
+No compilation is needed. The same `.jar` file works on both **Windows** and **Linux**.
+
 1. Install Fabric for Minecraft `26.4` along with Sodium (and Iris if you use shaders).
-2. Download the built `.jar` (or build it from source below) and drop `voxy-0.2.21-beta+mc26.4.jar` into your instance's `mods/` folder.
-3. Launch the game. Voxy will automatically use its Vulkan renderer when Minecraft runs on Vulkan, or its OpenGL renderer when running on OpenGL.
-
-## Building from Source
-
-```bash
-git clone https://github.com/Cl0udShifter/voxy-vulkan.git
-cd voxy-vulkan
-./gradlew build
-```
-
-The compiled mod will be in `build/libs/` (use the main `voxy-*.jar`, not the `-sources.jar`).
+2. Download `voxy-0.2.21-beta+mc26.4.jar` from the [Latest Release](https://github.com/Cl0udShifter/voxy-vulkan/releases/latest).
+3. Place the `.jar` file into your Minecraft instance's `mods/` folder.
+4. Launch the game. Voxy will automatically use its Vulkan renderer when Minecraft runs on Vulkan, or its OpenGL renderer when running on OpenGL.
 
 ## Tested Environment
 
@@ -74,3 +68,16 @@ Note: Leave this flag disabled during normal gameplay, as Vulkan validation laye
 
 - **MCRcortex** for creating [Voxy](https://github.com/MCRcortex/voxy).
 - The **Sodium** and **Iris** teams for their rendering and shader frameworks on Minecraft 26.4.
+
+<details>
+<summary>Optional: Building from source (for developers)</summary>
+
+```bash
+git clone https://github.com/Cl0udShifter/voxy-vulkan.git
+cd voxy-vulkan
+./gradlew build
+```
+
+The compiled mod will be placed in `build/libs/` (use the main `voxy-*.jar`, not `-sources.jar`).
+
+</details>
