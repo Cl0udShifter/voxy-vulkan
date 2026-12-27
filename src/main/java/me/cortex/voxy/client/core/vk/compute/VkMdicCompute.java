@@ -82,7 +82,9 @@ public final class VkMdicCompute implements AutoCloseable {
                 KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
                 KHRSynchronization2.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR
                         | KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR
                         | KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR

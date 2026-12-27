@@ -833,16 +833,12 @@ public final class VkVoxyRenderSystem {
                 cmd, irisDepthTex, this.nearestSampler, voxyMVP, vanillaMVP, srcWidth, srcHeight
         );
 
-        // 6. Full barrier so Iris deferred/composite/copyPreTranslucentDepth see all color and depth outputs
+        // 6. Full barrier so Iris deferred/composite/copyPreTranslucentDepth see all Voxy color, depth, and compute outputs
         VkSync.memoryBarrier(
                 cmd,
-                KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR,
-                KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
-                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR,
-                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_MEMORY_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR
                         | KHRSynchronization2.VK_ACCESS_2_MEMORY_WRITE_BIT_KHR
         );
@@ -1206,6 +1202,24 @@ public final class VkVoxyRenderSystem {
         int currentSections = this.geometryData.getSectionCount();
         this.hasPreviousDraws = currentSections > 0;
         this.prevSectionCount = currentSections;
+
+        // Ensure hardware cull depth reads complete before Pass 2 writes lodDepth/lodColor
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
+        );
 
         // 5a. Pass 2: Draw ONLY newly-visible temporal opaque sections into lodColor/lodDepth (LOAD)
         try (MemoryStack stack = MemoryStack.stackPush()) {

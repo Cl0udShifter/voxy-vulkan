@@ -491,20 +491,15 @@ public final class VkIrisPipeline implements AutoCloseable {
     ) {
         ensureOpaquePassAndFramebuffers(opaqueTargets, width, height);
 
-        // Make sure prior Iris draws to opaqueTargets are visible before we load & write them
+        // Make sure all prior Iris color/depth/shadow/compute/clear writes are visible before we load, sample, and write
         VkSync.memoryBarrier(
                 cmd,
-                KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR,
-                KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
-                        | KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR
-                        | KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
-                KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
-                KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR
-                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
-                        | KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_MEMORY_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_MEMORY_WRITE_BIT_KHR
         );
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -656,6 +651,24 @@ public final class VkIrisPipeline implements AutoCloseable {
             int width,
             int height
     ) {
+        // Ensure hardware cull depth reads and Pass 1 color writes complete before Pass 2 writes depthOpaque/opaqueTargets
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
+        );
+
         // Pass 2: draw newly visible temporal opaque LODs + run shaderDepthHackFix (sets depth=FAR where stencil==0)
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkRenderPassBeginInfo tempBegin = VkRenderPassBeginInfo.calloc(stack)
