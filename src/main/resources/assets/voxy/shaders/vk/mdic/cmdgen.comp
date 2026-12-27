@@ -1,0 +1,172 @@
+#version 460 core
+#extension GL_ARB_gpu_shader_int64 : enable
+
+layout(local_size_x = 128) in;
+
+#define DRAW_BUFFER_BINDING 1
+#define DRAW_COUNT_BUFFER_BINDING 2
+#define SECTION_METADATA_BUFFER_BINDING 3
+#define VISIBILITY_BUFFER_BINDING 4
+#define INDIRECT_SECTION_LOOKUP_BINDING 5
+#define POSITION_SCRATCH_BINDING 6
+#define POSITION_SCRATCH_ACCESS writeonly
+
+#import <voxy:lod/section.glsl>
+#import <voxy:vk/mdic/bindings.glsl>
+
+#ifdef HAS_STATISTICS
+layout(set = 0, binding = STATISTICS_BUFFER_BINDING, std430) restrict buffer statisticsBuffer {
+    uint visibleSectionCounts[5];
+    uint quadCounts[5];
+};
+#endif
+
+layout(set = 0, binding = TRANSLUCENT_DISTANCE_BUFFER_BINDING, std430) restrict buffer TranslucentCommandCount {
+    uint translucentCommandData[];
+};
+
+void writeCmd(uint idx, uint instance, uint offset, uint quadCount) {
+    DrawCommand cmd;
+    cmd.count = quadCount * 6u;
+    cmd.instanceCount = 1u;
+    cmd.firstIndex = 0u;
+    cmd.baseVertex = int(offset) << 2;
+    cmd.baseInstance = instance;
+    cmdBuffer[idx] = cmd;
+}
+
+void main() {
+    if (gl_GlobalInvocationID.x >= sectionCount) {
+        return;
+    }
+    uint sectionId = indirectLookup[gl_GlobalInvocationID.x];
+    SectionMeta meta = sectionData[sectionId];
+    uint detail = extractDetail(meta);
+    ivec3 ipos = extractPosition(meta);
+
+    uint dat = visibilityData[sectionId];
+    bool shouldRender = (dat & 0x7fffffffu) == frameId;
+    bool renderTemporally = (dat & 0x80000000u) == 0u;
+
+    if (shouldRender) {
+        #ifdef HAS_STATISTICS
+        atomicAdd(visibleSectionCounts[detail], 1u);
+        #endif
+
+        uint ptr = extractQuadStart(meta);
+        ivec3 relative = ipos - (baseSectionPos >> detail);
+        uint drawId = gl_GlobalInvocationID.x;
+
+        positionBuffer[drawId] = extractRawPos(meta);
+        uvec4 counts = meta.b;
+
+        uint msk = 0u;
+        msk |= uint(((counts.y & 0xFFFFu) != 0u) && (relative.y > -1)) << 0u;
+        msk |= uint((((counts.y >> 16u) & 0xFFFFu) != 0u) && (relative.y < 1)) << 1u;
+        msk |= uint(((counts.z & 0xFFFFu) != 0u) && (relative.z > -1)) << 2u;
+        msk |= uint((((counts.z >> 16u) & 0xFFFFu) != 0u) && (relative.z < 1)) << 3u;
+        msk |= uint(((counts.w & 0xFFFFu) != 0u) && (relative.x > -1)) << 4u;
+        msk |= uint((((counts.w >> 16u) & 0xFFFFu) != 0u) && (relative.x < 1)) << 5u;
+        msk |= uint(((counts.x >> 16u) & 0xFFFFu) != 0u) << 6u;
+
+        uint cmdCnt = bitCount(msk);
+        uint cmdPtr = atomicAdd(opaqueDrawCount, cmdCnt);
+
+        uint tCmdPtr = 0u;
+        if (renderTemporally) {
+            tCmdPtr = atomicAdd(temporalOpaqueDrawCount, cmdCnt) + TEMPORAL_OFFSET;
+        }
+
+        #ifdef HAS_STATISTICS
+        uint totalQuads = 0u;
+        #endif
+
+        uint count = counts.x & 0xFFFFu;
+        if (count != 0u) {
+            uint tp = atomicAdd(translucentDrawCount, 1u) + TRANSLUCENT_WRITE_BASE;
+            translucentCommandData[tp] = drawId;
+            uvec3 absRel = abs(relative);
+            uint distToCamera = (absRel.x + absRel.y + absRel.z) << detail;
+            distToCamera = (TRANSLUCENT_WRITE_BASE - 1u) - min(distToCamera, (TRANSLUCENT_WRITE_BASE - 1u));
+            atomicAdd(translucentCommandData[distToCamera], 1u);
+            #ifdef HAS_STATISTICS
+            totalQuads += count;
+            #endif
+        }
+        ptr += count;
+
+        count = (counts.x >> 16u) & 0xFFFFu;
+        if (count != 0u) {
+            writeCmd(cmdPtr++, drawId, ptr, count);
+            if (renderTemporally) writeCmd(tCmdPtr++, drawId, ptr, count);
+            #ifdef HAS_STATISTICS
+            totalQuads += count;
+            #endif
+        }
+        ptr += count;
+
+        count = counts.y & 0xFFFFu;
+        if ((msk & (1u << 0u)) != 0u) {
+            writeCmd(cmdPtr++, drawId, ptr, count);
+            if (renderTemporally) writeCmd(tCmdPtr++, drawId, ptr, count);
+            #ifdef HAS_STATISTICS
+            totalQuads += count;
+            #endif
+        }
+        ptr += count;
+
+        count = (counts.y >> 16u) & 0xFFFFu;
+        if ((msk & (1u << 1u)) != 0u) {
+            writeCmd(cmdPtr++, drawId, ptr, count);
+            if (renderTemporally) writeCmd(tCmdPtr++, drawId, ptr, count);
+            #ifdef HAS_STATISTICS
+            totalQuads += count;
+            #endif
+        }
+        ptr += count;
+
+        count = counts.z & 0xFFFFu;
+        if ((msk & (1u << 2u)) != 0u) {
+            writeCmd(cmdPtr++, drawId, ptr, count);
+            if (renderTemporally) writeCmd(tCmdPtr++, drawId, ptr, count);
+            #ifdef HAS_STATISTICS
+            totalQuads += count;
+            #endif
+        }
+        ptr += count;
+
+        count = (counts.z >> 16u) & 0xFFFFu;
+        if ((msk & (1u << 3u)) != 0u) {
+            writeCmd(cmdPtr++, drawId, ptr, count);
+            if (renderTemporally) writeCmd(tCmdPtr++, drawId, ptr, count);
+            #ifdef HAS_STATISTICS
+            totalQuads += count;
+            #endif
+        }
+        ptr += count;
+
+        count = counts.w & 0xFFFFu;
+        if ((msk & (1u << 4u)) != 0u) {
+            writeCmd(cmdPtr++, drawId, ptr, count);
+            if (renderTemporally) writeCmd(tCmdPtr++, drawId, ptr, count);
+            #ifdef HAS_STATISTICS
+            totalQuads += count;
+            #endif
+        }
+        ptr += count;
+
+        count = (counts.w >> 16u) & 0xFFFFu;
+        if ((msk & (1u << 5u)) != 0u) {
+            writeCmd(cmdPtr++, drawId, ptr, count);
+            if (renderTemporally) writeCmd(tCmdPtr++, drawId, ptr, count);
+            #ifdef HAS_STATISTICS
+            totalQuads += count;
+            #endif
+        }
+        ptr += count;
+
+        #ifdef HAS_STATISTICS
+        atomicAdd(quadCounts[detail], totalQuads);
+        #endif
+    }
+}

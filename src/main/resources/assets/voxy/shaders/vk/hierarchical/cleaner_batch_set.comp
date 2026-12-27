@@ -1,0 +1,24 @@
+#version 460 core
+layout(local_size_x = 128) in;
+
+layout(set = 0, binding = VISIBILITY_BUFFER_BINDING, std430) restrict writeonly buffer VisibilityDataBuffer {
+    uint visiblity[];
+};
+
+layout(set = 0, binding = LIST_BUFFER_BINDING, std430) restrict readonly buffer SetListBuffer {
+    uint ids[];
+};
+
+layout(push_constant) uniform BatchSetPush {
+    uint count;
+    uint setTo;
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (pc.count <= id) {
+        return;
+    }
+    uint pos = ids[id];
+    visiblity[pos & ((1u << 31u) - 1u)] = ((pos & (1u << 31u)) == 0u) ? uint(-1) : pc.setTo;
+}

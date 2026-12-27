@@ -1,0 +1,33 @@
+#version 460 core
+layout(local_size_x = 16, local_size_y = 16) in;
+
+#import <voxy:util/depthutils.glsl>
+
+layout(set = 0, binding = 0) uniform sampler2D srcDepth;
+layout(set = 0, binding = 1, r32f) restrict writeonly uniform image2D dstMip;
+
+layout(push_constant) uniform HiZPush {
+    ivec2 srcSize;
+    ivec2 dstSize;
+    int srcMip;
+} pc;
+
+void main() {
+    ivec2 dstPos = ivec2(gl_GlobalInvocationID.xy);
+    if (dstPos.x >= pc.dstSize.x || dstPos.y >= pc.dstSize.y) {
+        return;
+    }
+
+    // Conservative 2x2 (or 3x3 when source dimension is odd / non-power-of-two initial copy) reduction
+    ivec2 p0 = (dstPos * pc.srcSize) / pc.dstSize;
+    ivec2 p1 = min(((dstPos + ivec2(1)) * pc.srcSize + pc.dstSize - ivec2(1)) / pc.dstSize - ivec2(1), pc.srcSize - ivec2(1));
+
+    float d = texelFetch(srcDepth, p0, pc.srcMip).r;
+    for (int y = p0.y; y <= p1.y; y++) {
+        for (int x = p0.x; x <= p1.x; x++) {
+            float s = texelFetch(srcDepth, ivec2(x, y), pc.srcMip).r;
+            d = REDUCTION(d, s);
+        }
+    }
+    imageStore(dstMip, dstPos, vec4(d, 0.0, 0.0, 1.0));
+}

@@ -8,6 +8,7 @@ import me.cortex.voxy.client.core.rendering.util.SharedIndexBuffer;
 import me.cortex.voxy.client.core.vk.VkContext;
 import me.cortex.voxy.client.core.vk.VkSelfTest;
 import me.cortex.voxy.client.core.vk.VulkanCapabilities;
+import me.cortex.voxy.client.core.vk.compute.VkComputeSelfTest;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.commonImpl.VoxyCommon;
 import net.fabricmc.api.ClientModInitializer;
@@ -37,8 +38,10 @@ public class VoxyClient implements ClientModInitializer {
                 Logger.error("[Voxy/Vulkan] Required Vulkan features (drawIndirectCount, VMA, Shaderc) are missing.");
             } else {
                 VkContext ctx = VkContext.init(vkDevice, caps);
-                boolean ok = VkSelfTest.run(ctx);
-                Logger.info("[Voxy/Vulkan] Marco 1 initialized (selfTest=" + (ok ? "PASSED" : "FAILED")
+                boolean ok1 = VkSelfTest.run(ctx);
+                boolean ok2 = ok1 && VkComputeSelfTest.run(ctx);
+                Logger.info("[Voxy/Vulkan] Marco 2 initialized (foundation=" + (ok1 ? "PASSED" : "FAILED")
+                        + ", computeSuite=" + (ok2 ? "PASSED" : "FAILED")
                         + "); Vulkan LOD renderer disabled until Marco 3.");
             }
             return;

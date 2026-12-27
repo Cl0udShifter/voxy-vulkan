@@ -1,0 +1,28 @@
+#version 460 core
+layout(local_size_x = 128) in;
+
+layout(set = 0, binding = SETTING_BUFFER_BINDING, std430) restrict writeonly buffer SetDataBuffer {
+    TYPE setting[];
+};
+
+struct Entry {
+    TYPE value;
+    uint index;
+};
+
+layout(set = 0, binding = ENTRY_BUFFER_BINDING, std430) restrict readonly buffer EntryBuffer {
+    Entry entries[];
+};
+
+layout(push_constant) uniform SetPush {
+    uint count;
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (pc.count <= id) {
+        return;
+    }
+    Entry entry = entries[id];
+    setting[entry.index] = entry.value;
+}

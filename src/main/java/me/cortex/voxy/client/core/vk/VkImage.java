@@ -134,6 +134,10 @@ public final class VkImage implements AutoCloseable {
         return this.currentLayout;
     }
 
+    public void setTrackedLayout(int layout) {
+        this.currentLayout = layout;
+    }
+
     public void transition(
             VkCommandBuffer cmd,
             int newLayout,

@@ -15,11 +15,11 @@ Nenhum marco avanca antes de ser compilado, instalado na instancia real de teste
 - [x] Proteger mixins GL/Iris/Sodium para que o Minecraft 26.4 inicie e rode em Vulkan (com ou sem Iris) sem crashar
 - **Resultado validado (RTX 4070, driver NVIDIA 620.85.02):** `drawIndirectCount=true`, `shaderInt64=true`, `subgroupArithmetic=true (size=32)`, `VMA=true`, `Shaderc=true`, `voxyVulkanReady=true`, zero erros com e sem Iris.
 
-### Marco 1: Fundacao Vulkan e Compilacao SPIR-V
-- [ ] Criar wrappers de baixo nivel sobre `VulkanDevice` / VMA (`VkBuffer`, `VkImage`, `VkImageView`, `VkSampler`, destruicao diferida por timeline semaphore)
-- [ ] Implementar `VkUploadStream` e `VkDownloadStream` (persistent mapped VMA buffers + sincronizacao por submit)
-- [ ] Implementar compilador GLSL -> SPIR-V via `org.lwjgl.util.shaderc.Shaderc` com cache e teste de compilacao dos shaders base
-- **Criterio de aceite:** self-test de alocacao, upload, copy/compute trivial e readback passa no startup em Vulkan com zero erros nas Vulkan Validation Layers.
+### Marco 1: Fundacao Vulkan e Compilacao SPIR-V (CONCLUIDO)
+- [x] Criar wrappers de baixo nivel sobre `VulkanDevice` / VMA (`VkBuffer`, `VkImage`, `VkImageView`, `VkSampler`, destruicao diferida por timeline semaphore)
+- [x] Implementar `VkUploadStream` e `VkDownloadStream` (persistent mapped VMA buffers + sincronizacao por submit)
+- [x] Implementar compilador GLSL -> SPIR-V via `org.lwjgl.util.shaderc.Shaderc` + `VkComputePipeline` + `VkDescriptorAllocator`
+- **Resultado validado com `-Dvoxy.vkValidation=true`:** `Marco 1 GPU self-test PASSED (compute SSBO: 256/256 ok, storage image: 4096/4096 ok, elapsed=113ms)`, zero erros/leaks nas Vulkan Validation Layers.
 
 ### Marco 2: Pipeline de Compute (Hi-Z, Traverser e Cleaner)
 - [ ] Portar shaders utilitarios (`memcpy`, `scatter`, `set`, `prefixsum`) para Vulkan GLSL / SPIR-V
