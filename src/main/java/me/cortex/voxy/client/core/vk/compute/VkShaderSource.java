@@ -12,6 +12,7 @@ import java.util.Map;
 public final class VkShaderSource {
     private final String resourceId;
     private final Map<String, String> defines = new LinkedHashMap<>();
+    private final Map<String, String> replacements = new LinkedHashMap<>();
 
     private VkShaderSource(String resourceId) {
         this.resourceId = resourceId;
@@ -50,6 +51,11 @@ public final class VkShaderSource {
         return this;
     }
 
+    public VkShaderSource replace(String target, String replacement) {
+        this.replacements.put(target, replacement);
+        return this;
+    }
+
     public String build() {
         String raw = ShaderLoader.parse(this.resourceId);
         // ShaderLoader.parse always prepends "#version 460 core\n"
@@ -81,6 +87,10 @@ public final class VkShaderSource {
             }
         }
         sb.append(restBody);
-        return sb.toString();
+        String out = sb.toString();
+        for (var entry : this.replacements.entrySet()) {
+            out = out.replace(entry.getKey(), entry.getValue());
+        }
+        return out;
     }
 }
