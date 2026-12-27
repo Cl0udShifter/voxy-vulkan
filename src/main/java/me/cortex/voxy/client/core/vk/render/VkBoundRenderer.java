@@ -95,6 +95,10 @@ public final class VkBoundRenderer implements AutoCloseable {
         return this.depthImage != null ? this.depthImage.view() : VK10.VK_NULL_HANDLE;
     }
 
+    public int chunkCount() {
+        return this.intCount >> 1;
+    }
+
     public VkCommandBuffer render(
             VkCommandBuffer cmd,
             VkSharedIndexBuffer sharedIndexBuffer,
@@ -159,6 +163,14 @@ public final class VkBoundRenderer implements AutoCloseable {
             MemoryUtil.memPutFloat(ptr + 12L, renderDistanceBlocks);
 
             cmd = this.ctx.commandBuffer();
+            VkSync.memoryBarrier(
+                    cmd,
+                    KHRSynchronization2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR,
+                    KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR
+                            | KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR,
+                    KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+                    KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+            );
             this.ctx.uploadStream().commit(cmd, false);
             VkSync.memoryBarrier(
                     cmd,

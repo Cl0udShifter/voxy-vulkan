@@ -633,6 +633,20 @@ public final class VkVoxyRenderSystem {
             if (this.frameId <= 1) this.frameId = 2;
         }
 
+        // Prevent overwriting UBOs/SSBOs while previous in-flight frame shaders are still reading them (WAR)
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+        );
+
         // Upload both MDIC UBO and Iris shaderpack UBO before Pass 1
         uploadMdicUniform(voxyMVP, section, innerTrans);
         this.irisPipeline.uploadShaderpackUniforms();
@@ -689,6 +703,21 @@ public final class VkVoxyRenderSystem {
 
         // 2. Build Hi-Z pyramid from vxDepthTexOpaque (contains vanilla + Pass 1 LOD depths)
         this.hiZBuffer.buildFromDepthView(cmd, this.irisPipeline.opaqueDepthSampleView(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, width, height);
+
+        // Ensure Pass 1 indirect/vertex reads finish before tickVulkan and MDIC overwrite geometry/draw/position buffers (WAR)
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+        );
 
         // Apply async node/geometry updates AFTER Pass 1 finishes reading previous-frame geometry
         cmd = this.nodeManager.tickVulkan(this.ctx, cmd, this.bufferOps, this.nodeCleaner, this.nodeBuffer, this.renderTracker, this.frameId);
@@ -819,10 +848,12 @@ public final class VkVoxyRenderSystem {
         );
 
         this.renderedFrameCounter++;
-        if (++this.irisRenderedFrames == 1) {
-            Logger.info("[Voxy/Vulkan/Iris] First Vulkan Iris LOD frame submitted cleanly (" + width + "x" + height
+        int irisFrame = ++this.irisRenderedFrames;
+        if (irisFrame == 1 || irisFrame == 120) {
+            Logger.info("[Voxy/Vulkan/Iris] Iris LOD frame #" + irisFrame + " (" + width + "x" + height
                     + ", opaqueMRT=" + opaqueTargets.length + ", transMRT=" + translucentTargets.length
-                    + ", topNodes=" + this.topNodeCount + ", sections=" + currentSections + ")");
+                    + ", topNodes=" + this.topNodeCount + ", sections=" + currentSections
+                    + ", boundChunks=" + this.boundRenderer.chunkCount() + ")");
         }
     }
 
@@ -928,6 +959,20 @@ public final class VkVoxyRenderSystem {
             if (this.frameId <= 1) this.frameId = 2;
         }
 
+        // Prevent overwriting UBOs/SSBOs while previous in-flight frame shaders are still reading them (WAR)
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+        );
+
         // Upload MDIC UBO for this frame's camera BEFORE Pass 1 temporal reprojection
         uploadMdicUniform(voxyMVP, section, innerTrans);
         cmd = this.ctx.commandBuffer();
@@ -1018,6 +1063,21 @@ public final class VkVoxyRenderSystem {
 
         // 2. Build Hi-Z pyramid from lodDepth (contains BOTH vanilla terrain AND visible LOD mountains/hills!)
         this.hiZBuffer.buildFromDepthView(cmd, this.lodDepth.view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, width, height);
+
+        // Ensure Pass 1 indirect/vertex reads finish before tickVulkan and MDIC overwrite geometry/draw/position buffers (WAR)
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+        );
 
         // Apply async node/geometry updates AFTER Pass 1 finishes reading previous-frame geometry
         cmd = this.nodeManager.tickVulkan(this.ctx, cmd, this.bufferOps, this.nodeCleaner, this.nodeBuffer, this.renderTracker, this.frameId);

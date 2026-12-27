@@ -294,6 +294,11 @@ public final class VkIrisPipeline implements AutoCloseable {
                     .cullMode(VK10.VK_CULL_MODE_NONE)
                     .frontFace(VK10.VK_FRONT_FACE_CLOCKWISE)
                     .depth(true, false, depthCompare)
+                    .stencil(new VkGraphicsPipeline.StencilSpec(
+                            true, VK10.VK_COMPARE_OP_EQUAL,
+                            VK10.VK_STENCIL_OP_KEEP, VK10.VK_STENCIL_OP_KEEP, VK10.VK_STENCIL_OP_KEEP,
+                            0xFF, 0x00, 1
+                    ))
                     .depthOnly();
             if (hasTaaUniforms()) {
                 cb.uniformBuffer(UNIFORM_BINDING_POINT, VK10.VK_SHADER_STAGE_VERTEX_BIT);
