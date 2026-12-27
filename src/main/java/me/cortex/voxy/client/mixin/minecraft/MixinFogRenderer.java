@@ -7,6 +7,7 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.fog.FogData;
 import net.minecraft.client.renderer.fog.FogRenderer;
+import net.minecraft.world.level.material.FogType;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -22,6 +23,7 @@ public class MixinFogRenderer {
         var vkVrs = IVoxyRenderSystemHolder.getNullableVulkan();
         if (vrs == null && vkVrs == null) return;
         var data = cir.getReturnValue();
+        if (camera.getFogType() != FogType.NONE) return;
         boolean fogIsDamnClose = data.environmentalEnd<10;
         var mode = VoxyConfig.CONFIG.getFogMode();
         if (mode.removesVanillaEnvFog && !fogIsDamnClose) {
