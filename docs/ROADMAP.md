@@ -39,7 +39,9 @@ Nenhum marco avanca antes de ser compilado, instalado na instancia real de teste
 - [x] Validar com `ComplementaryReimagined_r5.10.1.zip` (comparacao lado a lado OpenGL vs Vulkan com captura de buffers internos e video)
 - **Resultado validado (RTX 4070):** paridade visual completa com OpenGL + `ComplementaryReimagined_r5.10.1.zip`, 0.00% de sobreposicao no stencil/depth_bound, zero erros do Voxy nas Vulkan Validation Layers.
 
-### Marco 5: Polimento e Regressoes
-- [ ] Resize de janela, troca de dimensao, reload de shaders (F3+R / Iris reload)
-- [ ] Paridade visual em chuva, fog, agua/translucencia e sombras
-- [ ] Zero warnings/erros nas Vulkan Validation Layers
+### Marco 5: Polimento e Regressoes (CONCLUIDO)
+- [x] Resize de janela, troca de dimensao (Overworld, Nether, The End), reload de shaders (R) e toggle ON/OFF (K)
+- [x] Paridade visual em chuva, fog, agua/translucencia e sombras
+- [x] Zero warnings/erros do Voxy nas Vulkan Validation Layers e zero vazamentos de recursos na saida limpa
+- [x] Otimizacao do pipeline de upload de LODs e atlas de blocos (batching de copias, deteccao de memoria HOST_COHERENT, memcpy nativo e upload incremental de top-level nodes)
+- **Resultado validado (RTX 4070):** todos os cenarios aprovados sem erros nas Vulkan Validation Layers e velocidade de carregamento de LODs equivalente ao OpenGL.
