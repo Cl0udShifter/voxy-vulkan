@@ -57,14 +57,20 @@ public final class VkShaderCompiler implements AutoCloseable {
         if (this.closed) {
             throw new IllegalStateException("VkShaderCompiler already closed");
         }
-        long result = Shaderc.shaderc_compile_into_spv(
-                this.compiler,
-                glslSource,
-                stage.shadercKind,
-                name,
-                "main",
-                this.options
-        );
+        ByteBuffer srcBuf = MemoryUtil.memUTF8(glslSource, false);
+        long result;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            result = Shaderc.shaderc_compile_into_spv(
+                    this.compiler,
+                    srcBuf,
+                    stage.shadercKind,
+                    stack.UTF8(name),
+                    stack.UTF8("main"),
+                    this.options
+            );
+        } finally {
+            MemoryUtil.memFree(srcBuf);
+        }
         if (result == 0L) {
             throw new IllegalStateException("[Voxy/Vulkan] shaderc_compile_into_spv returned null for " + name);
         }
