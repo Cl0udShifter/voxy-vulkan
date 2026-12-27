@@ -5,7 +5,9 @@ import me.cortex.voxy.client.core.vk.VkComputePipeline;
 import me.cortex.voxy.client.core.vk.VkContext;
 import me.cortex.voxy.client.core.vk.VkSampler;
 import me.cortex.voxy.client.core.vk.VkSync;
+import me.cortex.voxy.client.iris.IrisVoxyRenderPipelineData;
 import me.cortex.voxy.common.world.WorldEngine;
+import org.jetbrains.annotations.Nullable;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.KHRSynchronization2;
 import org.lwjgl.vulkan.VK10;
@@ -31,13 +33,25 @@ public final class VkHierarchicalTraverser implements AutoCloseable {
     private static final int NODE_QUEUE_SOURCE_BINDING = 6;
     private static final int NODE_QUEUE_SINK_BINDING = 7;
     private static final int RENDER_TRACKER_BINDING = 8;
+    private static final int IRIS_UNIFORM_BINDING = 9;
 
+    private final VkContext ctx;
+    private final boolean reverseZ;
     private final VkComputePipeline traversalPipe;
+    private @Nullable IrisVoxyRenderPipelineData cachedIrisData;
+    private @Nullable VkComputePipeline irisTaaPipe;
     private boolean closed;
 
     public VkHierarchicalTraverser(VkContext ctx, boolean reverseZ) {
+        this.ctx = ctx;
+        this.reverseZ = reverseZ;
+        this.traversalPipe = createPipeline("vk/hierarchical/traversal.comp", null);
+    }
+
+    private VkComputePipeline createPipeline(String name, @Nullable IrisVoxyRenderPipelineData irisData) {
+        boolean hasTaa = irisData != null && irisData.TAA != null;
         String src = VkShaderSource.of("voxy:vk/hierarchical/traversal.comp")
-                .defineIf("USE_REVERSE_Z", reverseZ)
+                .defineIf("USE_REVERSE_Z", this.reverseZ)
                 .define("USE_ZERO_ONE_DEPTH")
                 .define("MAX_ITERATIONS", MAX_ITERATIONS)
                 .define("LOCAL_SIZE_BITS", LOCAL_WORK_SIZE_BITS)
@@ -51,9 +65,22 @@ public final class VkHierarchicalTraverser implements AutoCloseable {
                 .define("NODE_QUEUE_SOURCE_BINDING", NODE_QUEUE_SOURCE_BINDING)
                 .define("NODE_QUEUE_SINK_BINDING", NODE_QUEUE_SINK_BINDING)
                 .define("RENDER_TRACKER_BINDING", RENDER_TRACKER_BINDING)
+                .defineIf("TAA", hasTaa)
                 .build();
 
-        this.traversalPipe = VkComputePipeline.builder(ctx, "vk/hierarchical/traversal.comp", src)
+        if (hasTaa) {
+            StringBuilder sb = new StringBuilder(src).append("\n\n");
+            if (irisData.getUniforms() != null) {
+                sb.append("layout(set = 0, binding = ").append(IRIS_UNIFORM_BINDING)
+                        .append(", std140) uniform ShaderUniformBindings ")
+                        .append(irisData.getUniforms().layout())
+                        .append(";\n\n");
+            }
+            sb.append("vec2 getTAA()\n").append(irisData.TAA).append("\n");
+            src = sb.toString();
+        }
+
+        VkComputePipeline.Builder builder = VkComputePipeline.builder(this.ctx, name, src)
                 .combinedImageSampler(HIZ_BINDING)
                 .uniformBuffer(SCENE_UNIFORM_BINDING)
                 .storageBuffer(REQUEST_QUEUE_BINDING)
@@ -63,8 +90,11 @@ public final class VkHierarchicalTraverser implements AutoCloseable {
                 .storageBuffer(NODE_QUEUE_SOURCE_BINDING)
                 .storageBuffer(NODE_QUEUE_SINK_BINDING)
                 .storageBuffer(RENDER_TRACKER_BINDING)
-                .pushConstants(4)
-                .build();
+                .pushConstants(4);
+        if (hasTaa && irisData.getUniforms() != null) {
+            builder.uniformBuffer(IRIS_UNIFORM_BINDING);
+        }
+        return builder.build();
     }
 
     /**
@@ -86,6 +116,43 @@ public final class VkHierarchicalTraverser implements AutoCloseable {
             VkBuffer scratchQueueB,
             VkBuffer renderTracker
     ) {
+        dispatchAllLevels(
+                cmd, hizView, hizSampler, sceneUniform, requestQueue, renderQueue,
+                nodeData, queueMetaBuffer, topNodeIds, scratchQueueA, scratchQueueB, renderTracker,
+                null, null
+        );
+    }
+
+    public void dispatchAllLevels(
+            VkCommandBuffer cmd,
+            long hizView,
+            VkSampler hizSampler,
+            VkBuffer sceneUniform,
+            VkBuffer requestQueue,
+            VkBuffer renderQueue,
+            VkBuffer nodeData,
+            VkBuffer queueMetaBuffer,
+            VkBuffer topNodeIds,
+            VkBuffer scratchQueueA,
+            VkBuffer scratchQueueB,
+            VkBuffer renderTracker,
+            @Nullable IrisVoxyRenderPipelineData irisData,
+            @Nullable VkBuffer irisUniformBuffer
+    ) {
+        VkComputePipeline activePipe = this.traversalPipe;
+        boolean useIrisTaa = irisData != null && irisData.TAA != null && irisUniformBuffer != null;
+        if (useIrisTaa) {
+            if (this.cachedIrisData != irisData || this.irisTaaPipe == null) {
+                if (this.irisTaaPipe != null) {
+                    this.irisTaaPipe.close();
+                    this.irisTaaPipe = null;
+                }
+                this.cachedIrisData = irisData;
+                this.irisTaaPipe = createPipeline("vk/hierarchical/traversal_taa.comp", irisData);
+            }
+            activePipe = this.irisTaaPipe;
+        }
+
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer pc = stack.malloc(4);
 
@@ -94,7 +161,7 @@ public final class VkHierarchicalTraverser implements AutoCloseable {
                 VkBuffer dstQueue = ((iter & 1) == 0) ? scratchQueueA : scratchQueueB;
 
                 pc.putInt(0, iter);
-                this.traversalPipe.beginDispatch(cmd)
+                var b = activePipe.beginDispatch(cmd)
                         .combinedImageSampler(HIZ_BINDING, hizView, VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, hizSampler)
                         .uniformBuffer(SCENE_UNIFORM_BINDING, sceneUniform, 0L, VK10.VK_WHOLE_SIZE)
                         .storageBuffer(REQUEST_QUEUE_BINDING, requestQueue)
@@ -104,8 +171,11 @@ public final class VkHierarchicalTraverser implements AutoCloseable {
                         .storageBuffer(NODE_QUEUE_SOURCE_BINDING, srcQueue)
                         .storageBuffer(NODE_QUEUE_SINK_BINDING, dstQueue)
                         .storageBuffer(RENDER_TRACKER_BINDING, renderTracker)
-                        .pushConstants(pc)
-                        .dispatchIndirect(queueMetaBuffer, iter * 16L);
+                        .pushConstants(pc);
+                if (useIrisTaa && irisData.getUniforms() != null) {
+                    b.uniformBuffer(IRIS_UNIFORM_BINDING, irisUniformBuffer, 0L, VK10.VK_WHOLE_SIZE);
+                }
+                b.dispatchIndirect(queueMetaBuffer, iter * 16L);
 
                 if (iter + 1 < MAX_ITERATIONS) {
                     VkSync.memoryBarrier(
@@ -127,6 +197,10 @@ public final class VkHierarchicalTraverser implements AutoCloseable {
     public void close() {
         if (this.closed) return;
         this.closed = true;
+        if (this.irisTaaPipe != null) {
+            this.irisTaaPipe.close();
+            this.irisTaaPipe = null;
+        }
         this.traversalPipe.close();
     }
 }

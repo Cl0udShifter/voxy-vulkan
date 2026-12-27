@@ -751,7 +751,9 @@ public final class VkVoxyRenderSystem {
                     this.topNodeIds,
                     this.scratchQueueA,
                     this.scratchQueueB,
-                    this.renderTracker
+                    this.renderTracker,
+                    pipeData,
+                    this.irisPipeline.shaderUniformBuffer()
             );
 
             VkSync.computeWriteToTransferRead(cmd);
