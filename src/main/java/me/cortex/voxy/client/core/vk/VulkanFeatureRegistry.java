@@ -19,6 +19,12 @@ public final class VulkanFeatureRegistry {
             Set.of(new VulkanFeature(VulkanFeatureSets.VK10_FEATURES_STRUCT, "shaderInt64"))
     );
 
+    public static final FeatureSet VOXY_FRAGMENT_STORES_AND_ATOMICS = new FeatureSet(
+            "Voxy FragmentStoresAndAtomics",
+            Set.of(),
+            Set.of(new VulkanFeature(VulkanFeatureSets.VK10_FEATURES_STRUCT, "fragmentStoresAndAtomics"))
+    );
+
     private VulkanFeatureRegistry() {
     }
 }

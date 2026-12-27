@@ -65,6 +65,16 @@ public final class VkNodeCleaner implements AutoCloseable {
     }
 
     public void dispatchBatchSet(VkCommandBuffer cmd, VkBuffer visibilityBuf, VkBuffer idListBuf, int count, int setTo) {
+        dispatchBatchSet(cmd, visibilityBuf, idListBuf, 0L, VK10.VK_WHOLE_SIZE, count, setTo);
+    }
+
+    public void dispatchBatchSet(
+            VkCommandBuffer cmd,
+            VkBuffer visibilityBuf,
+            VkBuffer idListBuf, long idOffset, long idRange,
+            int count,
+            int setTo
+    ) {
         if (count <= 0) return;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer pc = stack.malloc(8);
@@ -72,7 +82,7 @@ public final class VkNodeCleaner implements AutoCloseable {
             pc.putInt(4, setTo);
             this.batchSetPipe.beginDispatch(cmd)
                     .storageBuffer(0, visibilityBuf)
-                    .storageBuffer(1, idListBuf)
+                    .storageBuffer(1, idListBuf, idOffset, idRange)
                     .pushConstants(pc)
                     .dispatch((count + 127) / 128, 1, 1);
         }

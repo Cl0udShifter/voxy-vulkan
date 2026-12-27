@@ -4,6 +4,7 @@ import me.cortex.voxy.client.core.vk.VkBuffer;
 import me.cortex.voxy.client.core.vk.VkComputePipeline;
 import me.cortex.voxy.client.core.vk.VkContext;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkCommandBuffer;
 
 import java.nio.ByteBuffer;
@@ -64,21 +65,41 @@ public final class VkBufferOps implements AutoCloseable {
     }
 
     public void dispatchMemcpy(VkCommandBuffer cmd, VkBuffer headerBuf, VkBuffer dataInBuf, VkBuffer outputBuf, int jobCount) {
+        dispatchMemcpy(cmd, headerBuf, 0L, VK10.VK_WHOLE_SIZE, dataInBuf, 0L, VK10.VK_WHOLE_SIZE, outputBuf, jobCount);
+    }
+
+    public void dispatchMemcpy(
+            VkCommandBuffer cmd,
+            VkBuffer headerBuf, long headerOffset, long headerRange,
+            VkBuffer dataInBuf, long dataOffset, long dataRange,
+            VkBuffer outputBuf,
+            int jobCount
+    ) {
         if (jobCount <= 0) return;
         this.memcpyPipe.beginDispatch(cmd)
-                .storageBuffer(0, headerBuf)
-                .storageBuffer(1, dataInBuf)
+                .storageBuffer(0, headerBuf, headerOffset, headerRange)
+                .storageBuffer(1, dataInBuf, dataOffset, dataRange)
                 .storageBuffer(2, outputBuf)
                 .dispatch(jobCount, 1, 1);
     }
 
     public void dispatchScatter(VkCommandBuffer cmd, VkBuffer inputBuf, VkBuffer output1, VkBuffer output2, int count) {
+        dispatchScatter(cmd, inputBuf, 0L, VK10.VK_WHOLE_SIZE, output1, output2, count);
+    }
+
+    public void dispatchScatter(
+            VkCommandBuffer cmd,
+            VkBuffer inputBuf, long inputOffset, long inputRange,
+            VkBuffer output1,
+            VkBuffer output2,
+            int count
+    ) {
         if (count <= 0) return;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer pc = stack.malloc(4);
             pc.putInt(0, count);
             this.scatterPipe.beginDispatch(cmd)
-                    .storageBuffer(0, inputBuf)
+                    .storageBuffer(0, inputBuf, inputOffset, inputRange)
                     .storageBuffer(1, output1)
                     .storageBuffer(2, output2)
                     .pushConstants(pc)

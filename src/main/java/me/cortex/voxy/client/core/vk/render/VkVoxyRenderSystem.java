@@ -132,20 +132,27 @@ public final class VkVoxyRenderSystem {
     private final int[] idx2TopNode = new int[MAX_TOP_NODES];
     private boolean topNodesDirty = false;
 
-    // Offscreen LOD RenderPasses & targets (opaque -> compute SSAO -> translucent)
+    // Offscreen LOD RenderPasses & targets (opaque temporal -> Hi-Z -> raster cull -> temporal -> SSAO -> translucent)
     private final long lodRenderPass;
+    private final long lodCullRenderPass;
+    private final long lodTemporalRenderPass;
     private final long lodTranslucentRenderPass;
     private final VkGraphicsPipeline setupDepthPipe;
     private final VkGraphicsPipeline opaquePipe;
+    private final @Nullable VkGraphicsPipeline cullRasterPipe;
     private final VkGraphicsPipeline translucentPipe;
     private final VkSSAO ssao;
     private @Nullable VkImage lodColor;
     private @Nullable VkImage lodSsaoColor;
     private @Nullable VkImage lodDepth;
     private long lodFramebuffer = VK10.VK_NULL_HANDLE;
+    private long lodCullFramebuffer = VK10.VK_NULL_HANDLE;
+    private long lodTemporalFramebuffer = VK10.VK_NULL_HANDLE;
     private long lodTranslucentFramebuffer = VK10.VK_NULL_HANDLE;
     private int lodWidth = 0;
     private int lodHeight = 0;
+    private boolean hasPreviousDraws = false;
+    private int prevSectionCount = 0;
 
     // Composite RenderPass & pipeline (dynamically matches MC mainRenderTarget formats)
     private long compositeRenderPass = VK10.VK_NULL_HANDLE;
@@ -244,6 +251,8 @@ public final class VkVoxyRenderSystem {
 
             // Create offscreen LOD RenderPasses (RGBA8_UNORM + D32_SFLOAT), SSAO, and terrain graphics pipelines
             this.lodRenderPass = createLodRenderPass();
+            this.lodCullRenderPass = createLodCullRenderPass();
+            this.lodTemporalRenderPass = createLodTemporalRenderPass();
             this.lodTranslucentRenderPass = createLodTranslucentRenderPass();
             this.ssao = VkSSAO.create(this.ctx, this.properties, VoxyConfig.CONFIG.getSSAOMode());
             ClientLevel level = Minecraft.getInstance().level;
@@ -305,6 +314,28 @@ public final class VkVoxyRenderSystem {
                     .depth(true, true, depthCompare)
                     .blend(false)
                     .build();
+
+            // Hardware raster AABB occlusion culler (requires fragmentStoresAndAtomics; falls back to markVisiblePipe if unavailable)
+            if (this.ctx.capabilities().fragmentStoresAndAtomics) {
+                String cullVertSrc = VkShaderSource.of("voxy:vk/mdic/cull_raster.vert")
+                        .defineIf("USE_ZERO_ONE_DEPTH", this.properties.isZero2One())
+                        .defineIf("USE_REVERSE_Z", this.properties.isReverseZ())
+                        .build();
+                String cullFragSrc = VkShaderSource.of("voxy:vk/mdic/cull_raster.frag").build();
+                this.cullRasterPipe = VkGraphicsPipeline.builder(this.ctx, "vk/mdic/cull_raster", cullVertSrc, cullFragSrc, this.lodCullRenderPass)
+                        .uniformBuffer(0, VK10.VK_SHADER_STAGE_VERTEX_BIT)
+                        .storageBuffer(1, VK10.VK_SHADER_STAGE_VERTEX_BIT)
+                        .storageBuffer(2, VK10.VK_SHADER_STAGE_VERTEX_BIT | VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
+                        .storageBuffer(3, VK10.VK_SHADER_STAGE_VERTEX_BIT)
+                        .cullMode(VK10.VK_CULL_MODE_NONE)
+                        .frontFace(VK10.VK_FRONT_FACE_CLOCKWISE)
+                        .depth(true, false, depthCompare)
+                        .depthOnly()
+                        .build();
+            } else {
+                this.cullRasterPipe = null;
+                Logger.warn("[Voxy/Vulkan] fragmentStoresAndAtomics unavailable; using compute markVisible fallback");
+            }
 
             this.translucentPipe = VkGraphicsPipeline.builder(this.ctx, "vk/mdic/quads_translucent", vertSrc, translucentFragSrc, this.lodTranslucentRenderPass)
                     .uniformBuffer(0, VK10.VK_SHADER_STAGE_VERTEX_BIT | VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
@@ -443,8 +474,8 @@ public final class VkVoxyRenderSystem {
         }
 
         // Advance frame counter & tick async streams / CPU trackers
-        this.frameId = (this.frameId + 1) & 0x7FFFFFFF;
-        if (this.frameId == 0) this.frameId = 1;
+        this.frameId = (this.frameId + (this.hasPreviousDraws ? 1 : 2)) & 0x7FFFFFFF;
+        if (this.frameId <= 1) this.frameId = 2;
 
         this.ctx.tick();
         this.renderDistanceTracker.setCenterAndProcess(frame.cameraX(), frame.cameraZ());
@@ -452,26 +483,9 @@ public final class VkVoxyRenderSystem {
 
         VkCommandBuffer cmd = this.ctx.commandBuffer();
 
-        // Flush pending model atlas texture uploads & async node/geometry updates
+        // Flush pending model atlas texture uploads
         VkModelStore vkModelStore = this.modelService.getStore().vkStore();
-        vkModelStore.flushAtlasUploads(cmd);
-        this.nodeManager.tickVulkan(this.ctx, cmd, this.bufferOps, this.nodeCleaner, this.nodeBuffer, this.renderTracker, this.frameId);
-
-        if (this.topNodeCount == 0) {
-            this.ctx.uploadStream().commit(cmd, true);
-            return;
-        }
-
-        // Upload top-level node IDs if changed
-        if (this.topNodesDirty) {
-            long bytes = (long) this.topNodeCount * 4L;
-            long dst = this.ctx.uploadStream().upload(this.topNodeIds, 0L, bytes);
-            for (int i = 0; i < this.topNodeCount; i++) {
-                MemoryUtil.memPutInt(dst + i * 4L, this.idx2TopNode[i]);
-            }
-            this.topNodesDirty = false;
-            cmd = this.ctx.commandBuffer();
-        }
+        cmd = vkModelStore.flushAtlasUploads(cmd);
 
         // Compute Voxy projection (extended far plane, Reverse-Z [0,1])
         double camX = frame.cameraX();
@@ -499,7 +513,30 @@ public final class VkVoxyRenderSystem {
                 (float) (camZ - (sz << 5))
         );
 
-        // 1. Build Hi-Z pyramid from MC's depth texture (in VK_IMAGE_LAYOUT_GENERAL)
+        // Ensure offscreen targets before Pass 1 (may reset hasPreviousDraws on resize)
+        boolean resized = (this.lodWidth != width || this.lodHeight != height || this.lodFramebuffer == VK10.VK_NULL_HANDLE);
+        ensureLodTargets(width, height);
+        if (resized) {
+            this.hasPreviousDraws = false;
+            this.frameId = (this.frameId + 2) & 0x7FFFFFFF;
+            if (this.frameId <= 1) this.frameId = 2;
+        }
+
+        // Upload MDIC UBO for this frame's camera BEFORE Pass 1 temporal reprojection
+        uploadMdicUniform(voxyMVP, section, innerTrans);
+        cmd = this.ctx.commandBuffer();
+        this.ctx.uploadStream().commit(cmd, false);
+        VkSync.memoryBarrier(
+                cmd,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_UNIFORM_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR
+        );
+
         VulkanGpuTexture mcDepthTex = mcDepthView.texture();
         long depthSampleView = getOrCreateDepthSampleView(mcDepthTex);
         VkSync.imageBarrier(
@@ -514,18 +551,88 @@ public final class VkVoxyRenderSystem {
                         | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
         );
-        this.hiZBuffer.buildFromDepthView(cmd, depthSampleView, VK10.VK_IMAGE_LAYOUT_GENERAL, width, height);
 
-        // 2. Upload traversal UBO + queue metadata + MDIC UBO
+        long lightmapView = ((VulkanGpuTextureView) Minecraft.getInstance().gameRenderer.levelLightmap()).vkImageView();
+
+        // 1. Pass 1: Clear lodColor/lodDepth, mask vanilla terrain depth -> NEAR, and draw previous-frame visible opaque LODs
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkClearValue.Buffer clears = VkClearValue.calloc(2, stack);
+            clears.get(0).color().float32(0, 0.0f).float32(1, 0.0f).float32(2, 0.0f).float32(3, 0.0f);
+            clears.get(1).depthStencil().depth(this.properties.clearDepth()).stencil(0);
+
+            VkRenderPassBeginInfo rpBegin = VkRenderPassBeginInfo.calloc(stack)
+                    .sType(VK10.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
+                    .renderPass(this.lodRenderPass)
+                    .framebuffer(this.lodFramebuffer)
+                    .pClearValues(clears);
+            rpBegin.renderArea().offset().set(0, 0);
+            rpBegin.renderArea().extent().set(width, height);
+
+            VK10.vkCmdBeginRenderPass(cmd, rpBegin, VK10.VK_SUBPASS_CONTENTS_INLINE);
+            setViewportAndScissor(stack, cmd, width, height);
+
+            // Mask out pixels already covered by Minecraft vanilla terrain (sets lodDepth = NEAR)
+            this.setupDepthPipe.beginBind(cmd)
+                    .combinedImageSampler(0, depthSampleView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler)
+                    .bind();
+            VK10.vkCmdDraw(cmd, 3, 1, 0, 0);
+
+            if (this.hasPreviousDraws && this.prevSectionCount > 0) {
+                this.sharedIndexBuffer.bind(cmd);
+                this.opaquePipe.beginBind(cmd)
+                        .uniformBuffer(0, this.mdicUniformBuffer)
+                        .storageBuffer(1, this.geometryData.getGeometryBuffer())
+                        .storageBuffer(2, vkModelStore.modelBuffer())
+                        .storageBuffer(3, vkModelStore.modelColourBuffer())
+                        .storageBuffer(4, this.positionScratchBuffer)
+                        .combinedImageSampler(5, lightmapView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.linearSampler)
+                        .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
+                        .bind();
+                int maxOpaque = Math.min((int) (this.prevSectionCount * 4.4f + 128), VkMdicCompute.OPAQUE_DRAW_COUNT);
+                VK12.vkCmdDrawIndexedIndirectCount(
+                        cmd,
+                        this.drawCmdBuffer.handle(),
+                        0L,
+                        this.drawCountBuffer.handle(),
+                        12L,
+                        maxOpaque,
+                        20
+                );
+            }
+
+            VK10.vkCmdEndRenderPass(cmd);
+        }
+
+        // 2. Build Hi-Z pyramid from lodDepth (contains BOTH vanilla terrain AND visible LOD mountains/hills!)
+        this.hiZBuffer.buildFromDepthView(cmd, this.lodDepth.view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, width, height);
+
+        // Apply async node/geometry updates AFTER Pass 1 finishes reading previous-frame geometry
+        cmd = this.nodeManager.tickVulkan(this.ctx, cmd, this.bufferOps, this.nodeCleaner, this.nodeBuffer, this.renderTracker, this.frameId);
+
+        if (this.topNodeCount == 0) {
+            this.hasPreviousDraws = false;
+            this.prevSectionCount = 0;
+            this.ctx.uploadStream().commit(cmd, true);
+            return;
+        }
+
+        // Upload top-level node IDs if changed
+        if (this.topNodesDirty) {
+            long bytes = (long) this.topNodeCount * 4L;
+            long dst = this.ctx.uploadStream().upload(this.topNodeIds, 0L, bytes);
+            for (int i = 0; i < this.topNodeCount; i++) {
+                MemoryUtil.memPutInt(dst + i * 4L, this.idx2TopNode[i]);
+            }
+            this.topNodesDirty = false;
+        }
+
+        // 3. Upload traversal UBO + queue metadata and run hierarchical occlusion traversal across all 5 LOD levels
         uploadTraversalUniform(voxyMVP, section, innerTrans, width, height);
         uploadQueueMeta();
-        uploadMdicUniform(voxyMVP, section, innerTrans);
-
         cmd = this.ctx.commandBuffer();
         this.renderQueue.cmdFill(cmd, 0L, 4L, 0);
         this.ctx.uploadStream().commit(cmd, true);
 
-        // 3. Run hierarchical occlusion traversal across all 5 LOD levels
         this.traverser.dispatchAllLevels(
                 cmd,
                 this.hiZBuffer.fullView(),
@@ -553,16 +660,62 @@ public final class VkVoxyRenderSystem {
         );
         this.requestQueue.cmdFill(cmd, 0L, 4L, 0);
 
-        // 4. MDIC prep -> mark visible -> cmdgen -> prefixsum -> buildtranslucents
+        // 4. MDIC prep -> Hardware Raster AABB Occlusion Cull -> cmdgen -> prefixsum -> buildtranslucents
         VkSync.computeWriteToComputeReadWrite(cmd);
         this.mdicCompute.dispatchPrep(cmd, this.mdicUniformBuffer, this.drawCountBuffer, this.renderQueue);
 
-        this.markVisiblePipe.beginDispatch(cmd)
-                .uniformBuffer(0, this.mdicUniformBuffer, 0L, VK10.VK_WHOLE_SIZE)
-                .storageBuffer(1, this.renderQueue)
-                .storageBuffer(2, this.mdicVisibilityBuffer)
-                .dispatchIndirect(this.drawCountBuffer, 0L);
-        VkSync.computeWriteToComputeReadWrite(cmd);
+        // Transition lodDepth (SHADER_READ_ONLY_OPTIMAL -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL) for cull & Pass 2
+        VkSync.imageBarrier(
+                cmd,
+                this.lodDepth.image(),
+                VK10.VK_IMAGE_ASPECT_DEPTH_BIT,
+                0, 1, 0, 1,
+                VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR
+        );
+
+        if (this.cullRasterPipe != null) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkRenderPassBeginInfo cullBegin = VkRenderPassBeginInfo.calloc(stack)
+                        .sType(VK10.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
+                        .renderPass(this.lodCullRenderPass)
+                        .framebuffer(this.lodCullFramebuffer);
+                cullBegin.renderArea().offset().set(0, 0);
+                cullBegin.renderArea().extent().set(width, height);
+
+                VK10.vkCmdBeginRenderPass(cmd, cullBegin, VK10.VK_SUBPASS_CONTENTS_INLINE);
+                setViewportAndScissor(stack, cmd, width, height);
+                this.sharedIndexBuffer.bindCube(cmd);
+                this.cullRasterPipe.beginBind(cmd)
+                        .uniformBuffer(0, this.mdicUniformBuffer)
+                        .storageBuffer(1, this.geometryData.getMetadataBuffer())
+                        .storageBuffer(2, this.mdicVisibilityBuffer)
+                        .storageBuffer(3, this.renderQueue)
+                        .bind();
+                VK10.vkCmdDrawIndexedIndirect(cmd, this.drawCountBuffer.handle(), 24L, 1, 20);
+                VK10.vkCmdEndRenderPass(cmd);
+            }
+            VkSync.memoryBarrier(
+                    cmd,
+                    KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
+                    KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR,
+                    KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+                    KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR
+                            | KHRSynchronization2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR
+            );
+        } else {
+            this.markVisiblePipe.beginDispatch(cmd)
+                    .uniformBuffer(0, this.mdicUniformBuffer, 0L, VK10.VK_WHOLE_SIZE)
+                    .storageBuffer(1, this.renderQueue)
+                    .storageBuffer(2, this.mdicVisibilityBuffer)
+                    .dispatchIndirect(this.drawCountBuffer, 0L);
+            VkSync.computeWriteToComputeReadWrite(cmd);
+        }
 
         this.mdicCompute.dispatchCmdGenAndTranslucents(
                 cmd,
@@ -577,53 +730,44 @@ public final class VkVoxyRenderSystem {
         );
         VkSync.computeWriteToIndirectAndGraphicsRead(cmd);
 
-        // 5. Offscreen LOD RenderPass (opaque + translucent via vkCmdDrawIndexedIndirectCount)
-        ensureLodTargets(width, height);
-        long lightmapView = ((VulkanGpuTextureView) Minecraft.getInstance().gameRenderer.levelLightmap()).vkImageView();
+        int currentSections = this.geometryData.getSectionCount();
+        this.hasPreviousDraws = currentSections > 0;
+        this.prevSectionCount = currentSections;
 
+        // 5a. Pass 2: Draw ONLY newly-visible temporal opaque sections into lodColor/lodDepth (LOAD)
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkClearValue.Buffer clears = VkClearValue.calloc(2, stack);
-            clears.get(0).color().float32(0, 0.0f).float32(1, 0.0f).float32(2, 0.0f).float32(3, 0.0f);
-            clears.get(1).depthStencil().depth(this.properties.clearDepth()).stencil(0);
-
-            VkRenderPassBeginInfo rpBegin = VkRenderPassBeginInfo.calloc(stack)
+            VkRenderPassBeginInfo tempBegin = VkRenderPassBeginInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
-                    .renderPass(this.lodRenderPass)
-                    .framebuffer(this.lodFramebuffer)
-                    .pClearValues(clears);
-            rpBegin.renderArea().offset().set(0, 0);
-            rpBegin.renderArea().extent().set(width, height);
+                    .renderPass(this.lodTemporalRenderPass)
+                    .framebuffer(this.lodTemporalFramebuffer);
+            tempBegin.renderArea().offset().set(0, 0);
+            tempBegin.renderArea().extent().set(width, height);
 
-            VK10.vkCmdBeginRenderPass(cmd, rpBegin, VK10.VK_SUBPASS_CONTENTS_INLINE);
+            VK10.vkCmdBeginRenderPass(cmd, tempBegin, VK10.VK_SUBPASS_CONTENTS_INLINE);
             setViewportAndScissor(stack, cmd, width, height);
 
-            // Mask out pixels already covered by Minecraft vanilla terrain (sets lodDepth = NEAR)
-            this.setupDepthPipe.beginBind(cmd)
-                    .combinedImageSampler(0, depthSampleView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.nearestSampler)
-                    .bind();
-            VK10.vkCmdDraw(cmd, 3, 1, 0, 0);
-
-            this.sharedIndexBuffer.bind(cmd);
-
-            // Opaque pass (writes encoded face/LOD/hasAO metadata in alpha for SSAO)
-            this.opaquePipe.beginBind(cmd)
-                    .uniformBuffer(0, this.mdicUniformBuffer)
-                    .storageBuffer(1, this.geometryData.getGeometryBuffer())
-                    .storageBuffer(2, vkModelStore.modelBuffer())
-                    .storageBuffer(3, vkModelStore.modelColourBuffer())
-                    .storageBuffer(4, this.positionScratchBuffer)
-                    .combinedImageSampler(5, lightmapView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.linearSampler)
-                    .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
-                    .bind();
-            VK12.vkCmdDrawIndexedIndirectCount(
-                    cmd,
-                    this.drawCmdBuffer.handle(),
-                    0L,
-                    this.drawCountBuffer.handle(),
-                    12L,
-                    VkMdicCompute.OPAQUE_DRAW_COUNT,
-                    20
-            );
+            if (currentSections > 0) {
+                this.sharedIndexBuffer.bind(cmd);
+                this.opaquePipe.beginBind(cmd)
+                        .uniformBuffer(0, this.mdicUniformBuffer)
+                        .storageBuffer(1, this.geometryData.getGeometryBuffer())
+                        .storageBuffer(2, vkModelStore.modelBuffer())
+                        .storageBuffer(3, vkModelStore.modelColourBuffer())
+                        .storageBuffer(4, this.positionScratchBuffer)
+                        .combinedImageSampler(5, lightmapView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.linearSampler)
+                        .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
+                        .bind();
+                int maxTemporal = Math.min((int) (currentSections * 4.4f + 128), VkMdicCompute.TEMPORAL_DRAW_COUNT);
+                VK12.vkCmdDrawIndexedIndirectCount(
+                        cmd,
+                        this.drawCmdBuffer.handle(),
+                        (long) VkMdicCompute.TEMPORAL_OFFSET * 20L,
+                        this.drawCountBuffer.handle(),
+                        20L,
+                        maxTemporal,
+                        20
+                );
+            }
 
             VK10.vkCmdEndRenderPass(cmd);
         }
@@ -695,24 +839,27 @@ public final class VkVoxyRenderSystem {
             setViewportAndScissor(stack, cmd, width, height);
             this.sharedIndexBuffer.bind(cmd);
 
-            this.translucentPipe.beginBind(cmd)
-                    .uniformBuffer(0, this.mdicUniformBuffer)
-                    .storageBuffer(1, this.geometryData.getGeometryBuffer())
-                    .storageBuffer(2, vkModelStore.modelBuffer())
-                    .storageBuffer(3, vkModelStore.modelColourBuffer())
-                    .storageBuffer(4, this.positionScratchBuffer)
-                    .combinedImageSampler(5, lightmapView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.linearSampler)
-                    .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
-                    .bind();
-            VK12.vkCmdDrawIndexedIndirectCount(
-                    cmd,
-                    this.drawCmdBuffer.handle(),
-                    (long) VkMdicCompute.TRANSLUCENT_OFFSET * 20L,
-                    this.drawCountBuffer.handle(),
-                    16L,
-                    VkMdicCompute.TRANSLUCENT_DRAW_COUNT,
-                    20
-            );
+            if (currentSections > 0) {
+                this.translucentPipe.beginBind(cmd)
+                        .uniformBuffer(0, this.mdicUniformBuffer)
+                        .storageBuffer(1, this.geometryData.getGeometryBuffer())
+                        .storageBuffer(2, vkModelStore.modelBuffer())
+                        .storageBuffer(3, vkModelStore.modelColourBuffer())
+                        .storageBuffer(4, this.positionScratchBuffer)
+                        .combinedImageSampler(5, lightmapView, VK10.VK_IMAGE_LAYOUT_GENERAL, this.linearSampler)
+                        .combinedImageSampler(6, vkModelStore.atlas().view(), VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vkModelStore.blockSampler())
+                        .bind();
+                int maxTranslucent = Math.min(currentSections, VkMdicCompute.TRANSLUCENT_DRAW_COUNT);
+                VK12.vkCmdDrawIndexedIndirectCount(
+                        cmd,
+                        this.drawCmdBuffer.handle(),
+                        (long) VkMdicCompute.TRANSLUCENT_OFFSET * 20L,
+                        this.drawCountBuffer.handle(),
+                        16L,
+                        maxTranslucent,
+                        20
+                );
+            }
 
             VK10.vkCmdEndRenderPass(cmd);
         }
@@ -821,8 +968,12 @@ public final class VkVoxyRenderSystem {
 
         MemoryUtil.memPutInt(ptr, MAX_RENDER_QUEUE - 1); ptr += 4L;
         MemoryUtil.memPutInt(ptr, this.frameId); ptr += 4L;
-        int reqLimit = Math.max(0, VkHierarchicalTraverser.MAX_REQUEST_QUEUE_SIZE - Math.min(this.renderGen.getTaskCount(), VkHierarchicalTraverser.MAX_REQUEST_QUEUE_SIZE));
-        MemoryUtil.memPutInt(ptr, Math.max(8, reqLimit)); ptr += 4L;
+        // Match OpenGL HierarchicalOcclusionTraverser request pacing (up to 50/frame until 4000 queued tasks)
+        double targetCount = 4000.0;
+        double iFillness = Math.max(0.0, (targetCount - this.renderGen.getTaskCount()) / targetCount);
+        iFillness *= iFillness;
+        int requestSize = (int) Math.ceil(iFillness * VkHierarchicalTraverser.MAX_REQUEST_QUEUE_SIZE);
+        MemoryUtil.memPutInt(ptr, Math.max(0, Math.min(VkHierarchicalTraverser.MAX_REQUEST_QUEUE_SIZE, requestSize))); ptr += 4L;
         float rdBlocks = VoxyConfig.CONFIG.sectionRenderDistance * 32.0f * 16.0f;
         MemoryUtil.memPutFloat(ptr, rdBlocks * rdBlocks);
     }
@@ -925,7 +1076,7 @@ public final class VkVoxyRenderSystem {
                     .stencilLoadOp(VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
                     .stencilStoreOp(VK10.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                     .initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
-                    .finalLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    .finalLayout(VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             atts.get(1)
                     .format(VK10.VK_FORMAT_D32_SFLOAT)
                     .samples(VK10.VK_SAMPLE_COUNT_1_BIT)
@@ -934,6 +1085,96 @@ public final class VkVoxyRenderSystem {
                     .stencilLoadOp(VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
                     .stencilStoreOp(VK10.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                     .initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
+                    .finalLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+            VkAttachmentReference.Buffer colorRef = VkAttachmentReference.calloc(1, stack);
+            colorRef.get(0).attachment(0).layout(VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            VkAttachmentReference depthRef = VkAttachmentReference.calloc(stack)
+                    .attachment(1)
+                    .layout(VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+            VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
+            subpass.get(0)
+                    .pipelineBindPoint(VK10.VK_PIPELINE_BIND_POINT_GRAPHICS)
+                    .colorAttachmentCount(1)
+                    .pColorAttachments(colorRef)
+                    .pDepthStencilAttachment(depthRef);
+
+            VkSubpassDependency.Buffer deps = VkSubpassDependency.calloc(1, stack);
+            deps.get(0)
+                    .srcSubpass(0)
+                    .dstSubpass(VK10.VK_SUBPASS_EXTERNAL)
+                    .srcStageMask(VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+                    .srcAccessMask(VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+                    .dstStageMask(VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+                    .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
+            VkRenderPassCreateInfo info = VkRenderPassCreateInfo.calloc(stack)
+                    .sType(VK10.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
+                    .pAttachments(atts)
+                    .pSubpasses(subpass)
+                    .pDependencies(deps);
+
+            LongBuffer pRp = stack.mallocLong(1);
+            VkContext.checkVk(VK10.vkCreateRenderPass(this.ctx.device(), info, null, pRp), "vkCreateRenderPass(lod)");
+            return pRp.get(0);
+        }
+    }
+
+    private long createLodCullRenderPass() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkAttachmentDescription.Buffer atts = VkAttachmentDescription.calloc(1, stack);
+            atts.get(0)
+                    .format(VK10.VK_FORMAT_D32_SFLOAT)
+                    .samples(VK10.VK_SAMPLE_COUNT_1_BIT)
+                    .loadOp(VK10.VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(VK10.VK_ATTACHMENT_STORE_OP_STORE)
+                    .stencilLoadOp(VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                    .stencilStoreOp(VK10.VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                    .initialLayout(VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                    .finalLayout(VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+            VkAttachmentReference depthRef = VkAttachmentReference.calloc(stack)
+                    .attachment(0)
+                    .layout(VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+            VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
+            subpass.get(0)
+                    .pipelineBindPoint(VK10.VK_PIPELINE_BIND_POINT_GRAPHICS)
+                    .colorAttachmentCount(0)
+                    .pDepthStencilAttachment(depthRef);
+
+            VkRenderPassCreateInfo info = VkRenderPassCreateInfo.calloc(stack)
+                    .sType(VK10.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
+                    .pAttachments(atts)
+                    .pSubpasses(subpass);
+
+            LongBuffer pRp = stack.mallocLong(1);
+            VkContext.checkVk(VK10.vkCreateRenderPass(this.ctx.device(), info, null, pRp), "vkCreateRenderPass(lodCull)");
+            return pRp.get(0);
+        }
+    }
+
+    private long createLodTemporalRenderPass() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkAttachmentDescription.Buffer atts = VkAttachmentDescription.calloc(2, stack);
+            atts.get(0)
+                    .format(VK10.VK_FORMAT_R8G8B8A8_UNORM)
+                    .samples(VK10.VK_SAMPLE_COUNT_1_BIT)
+                    .loadOp(VK10.VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(VK10.VK_ATTACHMENT_STORE_OP_STORE)
+                    .stencilLoadOp(VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                    .stencilStoreOp(VK10.VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                    .initialLayout(VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+                    .finalLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            atts.get(1)
+                    .format(VK10.VK_FORMAT_D32_SFLOAT)
+                    .samples(VK10.VK_SAMPLE_COUNT_1_BIT)
+                    .loadOp(VK10.VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(VK10.VK_ATTACHMENT_STORE_OP_STORE)
+                    .stencilLoadOp(VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                    .stencilStoreOp(VK10.VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                    .initialLayout(VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
                     .finalLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
             VkAttachmentReference.Buffer colorRef = VkAttachmentReference.calloc(1, stack);
@@ -965,7 +1206,7 @@ public final class VkVoxyRenderSystem {
                     .pDependencies(deps);
 
             LongBuffer pRp = stack.mallocLong(1);
-            VkContext.checkVk(VK10.vkCreateRenderPass(this.ctx.device(), info, null, pRp), "vkCreateRenderPass(lod)");
+            VkContext.checkVk(VK10.vkCreateRenderPass(this.ctx.device(), info, null, pRp), "vkCreateRenderPass(lodTemporal)");
             return pRp.get(0);
         }
     }
@@ -1070,6 +1311,26 @@ public final class VkVoxyRenderSystem {
             VkContext.checkVk(VK10.vkCreateFramebuffer(this.ctx.device(), fbInfo, null, pFb), "vkCreateFramebuffer(lod)");
             this.lodFramebuffer = pFb.get(0);
 
+            VkFramebufferCreateInfo cfbInfo = VkFramebufferCreateInfo.calloc(stack)
+                    .sType(VK10.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO)
+                    .renderPass(this.lodCullRenderPass)
+                    .pAttachments(stack.longs(this.lodDepth.view()))
+                    .width(width)
+                    .height(height)
+                    .layers(1);
+            VkContext.checkVk(VK10.vkCreateFramebuffer(this.ctx.device(), cfbInfo, null, pFb), "vkCreateFramebuffer(lodCull)");
+            this.lodCullFramebuffer = pFb.get(0);
+
+            VkFramebufferCreateInfo tempFbInfo = VkFramebufferCreateInfo.calloc(stack)
+                    .sType(VK10.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO)
+                    .renderPass(this.lodTemporalRenderPass)
+                    .pAttachments(stack.longs(this.lodColor.view(), this.lodDepth.view()))
+                    .width(width)
+                    .height(height)
+                    .layers(1);
+            VkContext.checkVk(VK10.vkCreateFramebuffer(this.ctx.device(), tempFbInfo, null, pFb), "vkCreateFramebuffer(lodTemporal)");
+            this.lodTemporalFramebuffer = pFb.get(0);
+
             VkFramebufferCreateInfo tfbInfo = VkFramebufferCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO)
                     .renderPass(this.lodTranslucentRenderPass)
@@ -1088,6 +1349,18 @@ public final class VkVoxyRenderSystem {
             VkDevice dev = this.ctx.device();
             this.lodFramebuffer = VK10.VK_NULL_HANDLE;
             this.ctx.deferDestroy(() -> VK10.vkDestroyFramebuffer(dev, fb, null));
+        }
+        if (this.lodCullFramebuffer != VK10.VK_NULL_HANDLE) {
+            long cfb = this.lodCullFramebuffer;
+            VkDevice dev = this.ctx.device();
+            this.lodCullFramebuffer = VK10.VK_NULL_HANDLE;
+            this.ctx.deferDestroy(() -> VK10.vkDestroyFramebuffer(dev, cfb, null));
+        }
+        if (this.lodTemporalFramebuffer != VK10.VK_NULL_HANDLE) {
+            long tempFb = this.lodTemporalFramebuffer;
+            VkDevice dev = this.ctx.device();
+            this.lodTemporalFramebuffer = VK10.VK_NULL_HANDLE;
+            this.ctx.deferDestroy(() -> VK10.vkDestroyFramebuffer(dev, tempFb, null));
         }
         if (this.lodTranslucentFramebuffer != VK10.VK_NULL_HANDLE) {
             long tfb = this.lodTranslucentFramebuffer;
@@ -1309,12 +1582,19 @@ public final class VkVoxyRenderSystem {
         this.ssao.close();
         this.setupDepthPipe.close();
         this.opaquePipe.close();
+        if (this.cullRasterPipe != null) {
+            this.cullRasterPipe.close();
+        }
         this.translucentPipe.close();
         VkDevice dev = this.ctx.device();
         long rp = this.lodRenderPass;
+        long crp = this.lodCullRenderPass;
+        long temprp = this.lodTemporalRenderPass;
         long trp = this.lodTranslucentRenderPass;
         this.ctx.deferDestroy(() -> {
             VK10.vkDestroyRenderPass(dev, trp, null);
+            VK10.vkDestroyRenderPass(dev, temprp, null);
+            VK10.vkDestroyRenderPass(dev, crp, null);
             VK10.vkDestroyRenderPass(dev, rp, null);
         });
 

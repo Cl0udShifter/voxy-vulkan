@@ -63,7 +63,8 @@ public final class VkGraphicsPipeline implements AutoCloseable {
             boolean depthWrite,
             int depthCompareOp,
             boolean blendEnable,
-            boolean colorWrite
+            boolean colorWrite,
+            boolean hasColorAttachment
     ) {
         this.ctx = ctx;
         this.pushConstantSize = pushConstantSize;
@@ -142,26 +143,27 @@ public final class VkGraphicsPipeline implements AutoCloseable {
                     .depthWriteEnable(depthWrite)
                     .depthCompareOp(depthCompareOp);
 
-            VkPipelineColorBlendAttachmentState.Buffer colorBlendAtt = VkPipelineColorBlendAttachmentState.calloc(1, stack);
-            colorBlendAtt.get(0)
-                    .colorWriteMask(colorWrite
-                            ? (VK10.VK_COLOR_COMPONENT_R_BIT | VK10.VK_COLOR_COMPONENT_G_BIT
-                               | VK10.VK_COLOR_COMPONENT_B_BIT | VK10.VK_COLOR_COMPONENT_A_BIT)
-                            : 0)
-                    .blendEnable(blendEnable);
-            if (blendEnable) {
-                colorBlendAtt.get(0)
-                        .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
-                        .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
-                        .colorBlendOp(VK10.VK_BLEND_OP_ADD)
-                        .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
-                        .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
-                        .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
-            }
-
             VkPipelineColorBlendStateCreateInfo colorBlend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
-                    .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)
-                    .pAttachments(colorBlendAtt);
+                    .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
+            if (hasColorAttachment) {
+                VkPipelineColorBlendAttachmentState.Buffer colorBlendAtt = VkPipelineColorBlendAttachmentState.calloc(1, stack);
+                colorBlendAtt.get(0)
+                        .colorWriteMask(colorWrite
+                                ? (VK10.VK_COLOR_COMPONENT_R_BIT | VK10.VK_COLOR_COMPONENT_G_BIT
+                                   | VK10.VK_COLOR_COMPONENT_B_BIT | VK10.VK_COLOR_COMPONENT_A_BIT)
+                                : 0)
+                        .blendEnable(blendEnable);
+                if (blendEnable) {
+                    colorBlendAtt.get(0)
+                            .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_SRC_ALPHA)
+                            .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                            .colorBlendOp(VK10.VK_BLEND_OP_ADD)
+                            .srcAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
+                            .dstAlphaBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                            .alphaBlendOp(VK10.VK_BLEND_OP_ADD);
+                }
+                colorBlend.pAttachments(colorBlendAtt);
+            }
 
             VkPipelineDynamicStateCreateInfo dynamicState = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
@@ -235,6 +237,7 @@ public final class VkGraphicsPipeline implements AutoCloseable {
         private int depthCompareOp = VK10.VK_COMPARE_OP_GREATER_OR_EQUAL;
         private boolean blendEnable = false;
         private boolean colorWrite = true;
+        private boolean hasColorAttachment = true;
 
         private Builder(VkContext ctx, String name, String vertSource, String fragSource, long renderPass) {
             this.ctx = ctx;
@@ -286,11 +289,19 @@ public final class VkGraphicsPipeline implements AutoCloseable {
             return this;
         }
 
+        public Builder depthOnly() {
+            this.hasColorAttachment = false;
+            this.colorWrite = false;
+            this.blendEnable = false;
+            return this;
+        }
+
         public VkGraphicsPipeline build() {
             return new VkGraphicsPipeline(
                     this.ctx, this.name, this.vertSource, this.fragSource, this.renderPass,
                     this.bindings, this.pushConstantSize, this.pushConstantStages,
-                    this.cullMode, this.frontFace, this.depthTest, this.depthWrite, this.depthCompareOp, this.blendEnable, this.colorWrite
+                    this.cullMode, this.frontFace, this.depthTest, this.depthWrite, this.depthCompareOp,
+                    this.blendEnable, this.colorWrite, this.hasColorAttachment
             );
         }
     }

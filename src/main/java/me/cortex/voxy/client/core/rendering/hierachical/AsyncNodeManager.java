@@ -624,7 +624,7 @@ public class AsyncNodeManager {
         }
     }
 
-    public void tickVulkan(
+    public VkCommandBuffer tickVulkan(
             VkContext ctx,
             VkCommandBuffer cmd,
             VkBufferOps ops,
@@ -638,7 +638,7 @@ public class AsyncNodeManager {
         }
         var results = (SyncResults) RESULT_HANDLE.getAndSet(this, null);
         if (results == null) {
-            return;
+            return cmd;
         }
 
         if (!results.tlnDelta.isEmpty()) {
@@ -662,17 +662,21 @@ public class AsyncNodeManager {
             long headerBytes = copies * 16L;
             long dataBytes = upload.arena.getSize() * 8L;
             if (dataBytes > 0) {
-                try (
-                        VkBuffer hdrBuf = VkBuffer.createHostUpload(ctx, headerBytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-                        VkBuffer dataBuf = VkBuffer.createHostUpload(ctx, dataBytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
-                ) {
-                    UnsafeUtil.memcpy(upload.scratchHeaderBuffer.address, hdrBuf.mappedAddress(), headerBytes);
-                    UnsafeUtil.memcpy(upload.scratchDataBuffer.address, dataBuf.mappedAddress(), dataBytes);
-                    hdrBuf.flush(0L, VK10.VK_WHOLE_SIZE);
-                    dataBuf.flush(0L, VK10.VK_WHOLE_SIZE);
-                    ops.dispatchMemcpy(cmd, hdrBuf, dataBuf, store.getGeometryBuffer(), copies);
-                    VkSync.computeWriteToComputeReadWrite(cmd);
-                }
+                var hdrSlice = ctx.uploadStream().allocScratch(headerBytes);
+                var dataSlice = ctx.uploadStream().allocScratch(dataBytes);
+                cmd = ctx.commandBuffer();
+                UnsafeUtil.memcpy(upload.scratchHeaderBuffer.address, hdrSlice.mappedAddress(), headerBytes);
+                UnsafeUtil.memcpy(upload.scratchDataBuffer.address, dataSlice.mappedAddress(), dataBytes);
+                hdrSlice.flush();
+                dataSlice.flush();
+                ops.dispatchMemcpy(
+                        cmd,
+                        hdrSlice.buffer(), hdrSlice.offset(), hdrSlice.size(),
+                        dataSlice.buffer(), dataSlice.offset(), dataSlice.size(),
+                        store.getGeometryBuffer(),
+                        copies
+                );
+                VkSync.computeWriteToComputeReadWrite(cmd);
             }
         }
 
@@ -680,27 +684,33 @@ public class AsyncNodeManager {
             int count = results.scatterWriteLocationMap.size();
             int chunks = (count + 3) / 4;
             long streamBytes = chunks * 80L;
-            try (VkBuffer scatterBuf = VkBuffer.createHostUpload(ctx, streamBytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
-                MemoryUtil.memCopy(results.scatterWriteBuffer.address, scatterBuf.mappedAddress(), streamBytes);
-                scatterBuf.flush(0L, VK10.VK_WHOLE_SIZE);
-                ops.dispatchScatter(cmd, scatterBuf, nodeBuffer, store.getMetadataBuffer(), count);
-                VkSync.computeWriteToComputeReadWrite(cmd);
-            }
+            var scatterSlice = ctx.uploadStream().allocScratch(streamBytes);
+            cmd = ctx.commandBuffer();
+            MemoryUtil.memCopy(results.scatterWriteBuffer.address, scatterSlice.mappedAddress(), streamBytes);
+            scatterSlice.flush();
+            ops.dispatchScatter(
+                    cmd,
+                    scatterSlice.buffer(), scatterSlice.offset(), scatterSlice.size(),
+                    nodeBuffer,
+                    store.getMetadataBuffer(),
+                    count
+            );
+            VkSync.computeWriteToComputeReadWrite(cmd);
         }
 
         if (!results.cleanerOperations.isEmpty()) {
             int count = results.cleanerOperations.size();
-            try (VkBuffer idBuf = VkBuffer.createHostUpload(ctx, count * 4L, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
-                long ptr = idBuf.mappedAddress();
-                var iter = results.cleanerOperations.intIterator();
-                int idx = 0;
-                while (iter.hasNext()) {
-                    MemoryUtil.memPutInt(ptr + (idx++ * 4L), iter.nextInt());
-                }
-                idBuf.flush(0L, VK10.VK_WHOLE_SIZE);
-                cleaner.dispatchBatchSet(cmd, visibilityBuffer, idBuf, count, visibilityFrameId);
-                VkSync.computeWriteToComputeReadWrite(cmd);
+            var idSlice = ctx.uploadStream().allocScratch(count * 4L);
+            cmd = ctx.commandBuffer();
+            long ptr = idSlice.mappedAddress();
+            var iter = results.cleanerOperations.intIterator();
+            int idx = 0;
+            while (iter.hasNext()) {
+                MemoryUtil.memPutInt(ptr + (idx++ * 4L), iter.nextInt());
             }
+            idSlice.flush();
+            cleaner.dispatchBatchSet(cmd, visibilityBuffer, idSlice.buffer(), idSlice.offset(), idSlice.size(), count, visibilityFrameId);
+            VkSync.computeWriteToComputeReadWrite(cmd);
         }
 
         this.currentMaxNodeId = results.currentMaxNodeId;
@@ -711,6 +721,7 @@ public class AsyncNodeManager {
                 throw new IllegalStateException("Could not insert result into cache");
             }
         }
+        return cmd;
     }
 
 

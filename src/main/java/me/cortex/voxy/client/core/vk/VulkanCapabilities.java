@@ -23,6 +23,7 @@ public final class VulkanCapabilities {
     public final int apiPatch;
     public final boolean drawIndirectCount;
     public final boolean shaderInt64;
+    public final boolean fragmentStoresAndAtomics;
     public final boolean subgroupArithmetic;
     public final int subgroupSize;
     public final long maxStorageBufferRange;
@@ -44,6 +45,7 @@ public final class VulkanCapabilities {
         var enabledFeatures = ((VulkanDeviceAccessor) device).voxy$getEnabledFeatures();
         this.drawIndirectCount = enabledFeatures.contains(VulkanFeatureRegistry.VOXY_DRAW_INDIRECT_COUNT);
         this.shaderInt64 = enabledFeatures.contains(VulkanFeatureRegistry.VOXY_SHADER_INT64);
+        this.fragmentStoresAndAtomics = enabledFeatures.contains(VulkanFeatureRegistry.VOXY_FRAGMENT_STORES_AND_ATOMICS);
 
         this.graphicsQueueFamily = device.graphicsQueue().queueFamilyIndex();
         this.computeQueueFamily = device.computeQueue().queueFamilyIndex();

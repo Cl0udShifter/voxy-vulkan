@@ -16,6 +16,12 @@ import java.util.List;
 public final class VkUploadStream implements AutoCloseable {
     private static final long ALIGNMENT = 16L;
 
+    public record ScratchSlice(VkBuffer buffer, long offset, long size, long mappedAddress) {
+        public void flush() {
+            this.buffer.flush(this.offset, this.size);
+        }
+    }
+
     private record PendingCopy(VkBuffer target, long srcOffset, long dstOffset, long size) {
     }
 
@@ -37,7 +43,40 @@ public final class VkUploadStream implements AutoCloseable {
     public VkUploadStream(VkContext ctx, long capacity) {
         this.ctx = ctx;
         this.capacity = alignUp(capacity);
-        this.staging = VkBuffer.createHostUpload(ctx, this.capacity, 0);
+        this.staging = VkBuffer.createHostUpload(ctx, this.capacity, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    }
+
+    /**
+     * Reserves a transient host-visible slice inside the persistent staging ring buffer,
+     * aligned for SSBO / transfer usage and automatically tracked until the current submit finishes.
+     * Avoids per-frame vmaCreateBuffer / vmaDestroyBuffer churn.
+     */
+    public ScratchSlice allocScratch(long size) {
+        if (this.closed) {
+            throw new IllegalStateException("VkUploadStream already closed");
+        }
+        if (size <= 0) {
+            throw new IllegalArgumentException("Scratch size must be > 0");
+        }
+        long align = Math.max(64L, this.ctx.capabilities().minStorageBufferOffsetAlignment);
+        long alignedSize = (size + (align - 1L)) & ~(align - 1L);
+        if (alignedSize > this.capacity) {
+            throw new IllegalArgumentException("Scratch size " + size + " exceeds staging capacity " + this.capacity);
+        }
+
+        // Align current writePos up before reserving so offset satisfies SSBO alignment
+        long pad = (align - (this.writePos & (align - 1L))) & (align - 1L);
+        long offset;
+        if (pad > 0L && !this.full && this.writePos + pad + alignedSize <= this.capacity
+                && (this.writePos >= this.readPos || this.readPos - this.writePos >= pad + alignedSize)) {
+            this.writePos += pad;
+            offset = reserve(alignedSize);
+        } else {
+            offset = reserve(alignedSize + align);
+            offset = (offset + (align - 1L)) & ~(align - 1L);
+        }
+        this.inFlight.addLast(new InFlightRange(this.writePos, this.ctx.currentSubmitIndex()));
+        return new ScratchSlice(this.staging, offset, size, this.staging.mappedAddress() + offset);
     }
 
     public long upload(VkBuffer target, long dstOffset, long size) {
@@ -118,6 +157,10 @@ public final class VkUploadStream implements AutoCloseable {
 
     public boolean hasPending() {
         return !this.pendingCopies.isEmpty();
+    }
+
+    public void flushRange(long offset, long size) {
+        this.staging.flush(offset, size);
     }
 
     public void commit(VkCommandBuffer cmd, boolean insertComputeBarrier) {

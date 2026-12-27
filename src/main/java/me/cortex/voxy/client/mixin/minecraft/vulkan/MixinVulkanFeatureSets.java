@@ -17,5 +17,6 @@ public class MixinVulkanFeatureSets {
         Set<FeatureSet> features = cir.getReturnValue();
         features.add(VulkanFeatureRegistry.VOXY_DRAW_INDIRECT_COUNT);
         features.add(VulkanFeatureRegistry.VOXY_SHADER_INT64);
+        features.add(VulkanFeatureRegistry.VOXY_FRAGMENT_STORES_AND_ATOMICS);
     }
 }

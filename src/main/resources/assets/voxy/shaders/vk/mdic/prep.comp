@@ -17,7 +17,7 @@ void main() {
 
     cullDrawIndirectCommand.count = 6u * 2u * 3u;
     cullDrawIndirectCommand.instanceCount = sectionCount;
-    cullDrawIndirectCommand.firstIndex = (1u << 16u) * 6u * 2u;
+    cullDrawIndirectCommand.firstIndex = 0u;
     cullDrawIndirectCommand.baseVertex = 0;
     cullDrawIndirectCommand.baseInstance = 0u;
 }

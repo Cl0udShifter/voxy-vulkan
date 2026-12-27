@@ -141,7 +141,7 @@ public final class VkModelStore implements AutoCloseable {
     /**
      * Flushes any queued block-face atlas uploads onto cmd and ensures atlas is in SHADER_READ_ONLY_OPTIMAL.
      */
-    public void flushAtlasUploads(VkCommandBuffer cmd) {
+    public VkCommandBuffer flushAtlasUploads(VkCommandBuffer cmd) {
         if (!this.atlasInitialized) {
             this.atlasInitialized = true;
             this.atlas.transition(
@@ -153,22 +153,35 @@ public final class VkModelStore implements AutoCloseable {
         }
 
         if (this.pendingAtlasUploads.isEmpty()) {
-            return;
+            return cmd;
         }
 
         long totalBytes = 0L;
+        int totalRegions = 0;
         for (PendingTexUpload u : this.pendingAtlasUploads) {
             totalBytes += (u.pixels.length + 15L) & ~15L;
+            totalRegions += u.hasMips ? ModelFactory.LAYERS : 1;
         }
 
-        // Allocate a transient host-visible staging buffer per batch (deferred destroy after submit finishes!)
-        try (VkBuffer batchStaging = VkBuffer.createHostUpload(this.ctx, totalBytes, 0)) {
-            long baseAddr = batchStaging.mappedAddress();
-            int totalRegions = 0;
-            for (PendingTexUpload u : this.pendingAtlasUploads) {
-                totalRegions += u.hasMips ? ModelFactory.LAYERS : 1;
-            }
+        // Prefer persistent staging ring scratch slice (zero vmaCreateBuffer churn); fall back to transient buffer only if oversized
+        VkBuffer ownedStaging = null;
+        long stagingHandle;
+        long stagingBaseOffset;
+        long baseAddr;
+        if (totalBytes <= 16L * 1024L * 1024L) {
+            var slice = this.ctx.uploadStream().allocScratch(totalBytes);
+            cmd = this.ctx.commandBuffer();
+            stagingHandle = slice.buffer().handle();
+            stagingBaseOffset = slice.offset();
+            baseAddr = slice.mappedAddress();
+        } else {
+            ownedStaging = VkBuffer.createHostUpload(this.ctx, totalBytes, 0);
+            stagingHandle = ownedStaging.handle();
+            stagingBaseOffset = 0L;
+            baseAddr = ownedStaging.mappedAddress();
+        }
 
+        try {
             this.atlas.transition(
                     cmd,
                     VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -192,7 +205,7 @@ public final class VkModelStore implements AutoCloseable {
                     int baseX = (u.modelId & 0xFF) * ModelFactory.MODEL_TEXTURE_SIZE * 3;
                     int baseY = ((u.modelId >> 8) & 0xFF) * ModelFactory.MODEL_TEXTURE_SIZE * 2;
 
-                    long mipOffset = startOffset;
+                    long mipOffset = stagingBaseOffset + startOffset;
                     int mipCount = u.hasMips ? ModelFactory.LAYERS : 1;
                     for (int lvl = 0; lvl < mipCount; lvl++) {
                         int mw = (ModelFactory.MODEL_TEXTURE_SIZE * 3) >> lvl;
@@ -210,8 +223,12 @@ public final class VkModelStore implements AutoCloseable {
                     }
                 }
 
-                batchStaging.flush(0L, VK10.VK_WHOLE_SIZE);
-                VK10.vkCmdCopyBufferToImage(cmd, batchStaging.handle(), this.atlas.image(), VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+                if (ownedStaging != null) {
+                    ownedStaging.flush(0L, VK10.VK_WHOLE_SIZE);
+                } else {
+                    this.ctx.uploadStream().flushRange(stagingBaseOffset, totalBytes);
+                }
+                VK10.vkCmdCopyBufferToImage(cmd, stagingHandle, this.atlas.image(), VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
             } finally {
                 regions.free();
             }
@@ -224,9 +241,14 @@ public final class VkModelStore implements AutoCloseable {
                     KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
                     KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
             );
+        } finally {
+            if (ownedStaging != null) {
+                ownedStaging.close();
+            }
         }
 
         this.pendingAtlasUploads.clear();
+        return cmd;
     }
 
     @Override
